@@ -6,6 +6,10 @@ Every PR that changes something a user can see adds a line under **Unreleased**,
 
 ## Unreleased
 
+### Added
+
+- `petjax.kups`, an adapter that runs a converted checkpoint as a [kUPS](https://github.com/cusp-ai-oss/kups) potential (`pip install "pet-jax[kups]"`, Python ≥ 3.12): the raw neighbour list is built on the device by kUPS, several systems batch in one program, and `k_sel` grows through kUPS's capacity-fix loop. Energies, forces and cell gradients agree with `UPETCalculator`.
+
 ## [0.1.1] - 2026-11-26
 
 ### Changed
