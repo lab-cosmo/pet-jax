@@ -171,6 +171,7 @@ What to know:
 
 - kUPS keeps cells lower-triangular; build the state with `kups.application.utils.particles.particles_from_ase` or rotate yourself with `kups.core.cell.to_lower_triangular`. Energies are invariant, forces come back in that frame.
 - The cell gradient lives on the six lower-triangular entries of the cell. For a rotation-invariant model that fixes the whole (symmetric) virial; PET is not one, and its raw strain derivative is slightly asymmetric. kUPS's stress observable mirrors the lower triangle, the calculator's Voigt stress averages the two triangles, and they differ by the model's rotational non-invariance (0.4 % of the shear components on the mini set). The lower triangle agrees to fp32 rounding.
+- kUPS values carry units: positions, cells and cutoffs on the state are `kups.core.units` quantities (`positions * u.angstrom`), and the energies and gradients come back as quantities too, read with `.to(u.eV)` or `.to(u.eV / u.angstrom)`. The model itself works in Å and eV.
 - kUPS applications enable x64; checkpoints ship fp32. `UPETMliap.from_checkpoint(dtype=...)` sets the working dtype the params are cast to and inputs are cast to at the boundary.
 - A conditioned checkpoint needs `conditioning`, a function reading per-system `charge` and `spin_multiplicity` arrays off the systems table; values are validated by you.
 - Composition shifts are added inside the energy function (`add_offset=False` for raw model energies). A species the checkpoint was not trained on gives NaN.

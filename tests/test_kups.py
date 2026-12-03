@@ -20,6 +20,8 @@ from kups.core.lens import lens  # noqa: E402
 from kups.core.neighborlist import UniversalNeighborlistParameters  # noqa: E402
 from kups.core.result import as_result_function  # noqa: E402
 from kups.core.typing import ExclusionId, InclusionId, ParticleId, SystemId  # noqa: E402
+from kups.core.units import Length  # noqa: E402
+from kups.core.units import catalog as u  # noqa: E402
 from kups.core.utils.jax import dataclass  # noqa: E402
 
 from petjax import UPETCalculator  # noqa: E402
@@ -31,11 +33,13 @@ from petjax.structure import read_conditioning  # noqa: E402
 PERIODIC = (0, 1, 3)
 MOLECULE = 5
 VACUUM_BOX = 30.0
+# What the calculator's forces are in; kUPS hands back quantities.
+EV_PER_ANGSTROM = u.eV / u.angstrom
 
 
 @dataclass
 class Particles:
-    positions: jax.Array
+    positions: Length
     atomic_numbers: jax.Array
     system: Index[SystemId]
     inclusion: Index[InclusionId]
@@ -70,10 +74,13 @@ def _kups_frame(atoms):
             atoms.numbers, positions=atoms.positions, cell=np.eye(3) * VACUUM_BOX
         )
     else:
-        L, rotate = to_lower_triangular(jnp.asarray(atoms.cell.array))
-        positions = np.asarray(rotate(jnp.asarray(atoms.positions)))
+        L, rotate = to_lower_triangular(jnp.asarray(atoms.cell.array) * u.angstrom)
+        positions = rotate(jnp.asarray(atoms.positions) * u.angstrom)
         rotated = Atoms(
-            atoms.numbers, positions=positions, cell=np.asarray(L), pbc=atoms.pbc
+            atoms.numbers,
+            positions=np.asarray(positions.to(u.angstrom)),
+            cell=np.asarray(L.to(u.angstrom)),
+            pbc=atoms.pbc,
         )
     rotated.info = dict(atoms.info)
     return rotated
@@ -87,7 +94,8 @@ def _state(frames, cutoff, k_sel):
     system = np.repeat(np.arange(len(frames)), [len(f) for f in frames])
     particles = Table.arange(
         Particles(
-            positions=jnp.asarray(np.concatenate([f.positions for f in frames])),
+            positions=jnp.asarray(np.concatenate([f.positions for f in frames]))
+            * u.angstrom,
             atomic_numbers=jnp.asarray(np.concatenate([f.numbers for f in frames])),
             system=Index.integer(system, n=len(frames), label=SystemId),
             inclusion=Index.integer(system, n=len(frames), label=InclusionId),
@@ -96,7 +104,9 @@ def _state(frames, cutoff, k_sel):
         label=ParticleId,
     )
     cell = Cell.from_pbc(
-        TriclinicFrame.from_matrix(jnp.asarray(np.stack([f.cell.array for f in frames]))),
+        TriclinicFrame.from_matrix(
+            jnp.asarray(np.stack([f.cell.array for f in frames])) * u.angstrom
+        ),
         pbc,
     )
     charge, spin = zip(*(read_conditioning(f) for f in frames))
@@ -104,7 +114,7 @@ def _state(frames, cutoff, k_sel):
         Systems(cell=cell, charge=jnp.asarray(charge), spin_multiplicity=jnp.asarray(spin)),
         label=SystemId,
     )
-    cutoffs = Table.arange(jnp.full(len(frames), cutoff), label=SystemId)
+    cutoffs = Table.arange(jnp.full(len(frames), cutoff) * u.angstrom, label=SystemId)
     counts = Table.arange(jnp.asarray([len(f) for f in frames]), label=SystemId)
     nl_params = UniversalNeighborlistParameters.estimate(counts, systems, cutoffs)
     return State(particles, systems, nl_params, UPETParameters(k_sel=k_sel))
@@ -121,6 +131,14 @@ def _evaluate(potential, state):
     raise RuntimeError("capacities did not settle")
 
 
+def _energies(out):
+    return out.total_energies.data.to(u.eV)
+
+
+def _position_gradients(out):
+    return out.gradients.positions.data.to(EV_PER_ANGSTROM)
+
+
 def _virial(state, out):
     """Lower triangle of ``dE/d(strain) = r^T g + h^T G`` from kUPS's
     gradients, the way its stress observable assembles it. kUPS keeps ``G`` on
@@ -128,13 +146,14 @@ def _virial(state, out):
     triangle of ``h^T G`` exactly for lower-triangular ``h``. The upper
     triangle is what a rotation-invariant model would make symmetric; PET is
     not one, so only the lower triangle is comparable to the raw virial."""
-    r = np.asarray(state.particles.data.positions, dtype=np.float64)
-    g = np.asarray(out.gradients.positions.data, dtype=np.float64)
+    r = np.asarray(state.particles.data.positions.to(u.angstrom), dtype=np.float64)
+    g = np.asarray(_position_gradients(out), dtype=np.float64)
     system = np.asarray(state.particles.data.system.raw_indices)
     cell = state.systems.data.cell
-    h = np.asarray(cell.vectors, dtype=np.float64)
+    h = np.asarray(cell.vectors.to(u.angstrom), dtype=np.float64)
     G = np.asarray(
-        cell.frame.vectors_gradient(out.gradients.cell.data.frame), dtype=np.float64
+        cell.frame.vectors_gradient(out.gradients.cell.data.frame).to(EV_PER_ANGSTROM),
+        dtype=np.float64,
     )
     virial = np.zeros_like(h)
     for s in range(h.shape[0]):
@@ -194,8 +213,8 @@ def test_matches_calculator(frames, mliap, calculator, potential, index):
     out, state = _evaluate(potential, state)
 
     assert out.total_energies.keys == (SystemId(0),)
-    np.testing.assert_allclose(out.total_energies.data[0], energy, rtol=1e-5, atol=1e-4)
-    np.testing.assert_allclose(-out.gradients.positions.data, forces, atol=2e-4)
+    np.testing.assert_allclose(_energies(out)[0], energy, rtol=1e-5, atol=1e-4)
+    np.testing.assert_allclose(-_position_gradients(out), forces, atol=2e-4)
     if virial is not None:
         np.testing.assert_allclose(_virial(state, out)[0], np.tril(virial), atol=2e-3)
 
@@ -210,11 +229,11 @@ def test_batched_equals_separate(frames, mliap, potential):
     for s, atoms in enumerate(batch):
         single, single_state = _evaluate(potential, _state([atoms], mliap.model.cutoff, 1))
         np.testing.assert_allclose(
-            out.total_energies.data[s], single.total_energies.data[0], rtol=1e-6, atol=1e-5
+            _energies(out)[s], _energies(single)[0], rtol=1e-6, atol=1e-5
         )
         np.testing.assert_allclose(
-            out.gradients.positions.data[system == s],
-            single.gradients.positions.data,
+            _position_gradients(out)[system == s],
+            _position_gradients(single),
             atol=1e-5,
         )
 
@@ -237,14 +256,16 @@ def test_conditioned_matches_calculator(assets_dir, index):
         lens(lambda s: s, cls=State), parameters=mliap, gradient=POSITIONS_AND_CELL
     )
     out, _ = _evaluate(potential, _state([atoms], mliap.model.cutoff, k_sel=1))
-    np.testing.assert_allclose(out.total_energies.data[0], energy, rtol=1e-5, atol=1e-4)
-    np.testing.assert_allclose(-out.gradients.positions.data, forces, atol=2e-4)
+    np.testing.assert_allclose(_energies(out)[0], energy, rtol=1e-5, atol=1e-4)
+    np.testing.assert_allclose(-_position_gradients(out), forces, atol=2e-4)
 
 
 def test_nve_matches_ase(frames, mliap, calculator):
     """A few velocity-Verlet steps through kUPS's MD propagator land where
     ASE's do, with the forces seeded on the state the way the first half-kick
     expects them (kUPS's own driver starts from zero and warms up)."""
+    from fractions import Fraction
+
     from ase import units
     from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
     from ase.md.verlet import VelocityVerlet
@@ -269,22 +290,23 @@ def test_nve_matches_ase(frames, mliap, calculator):
     VelocityVerlet(reference, dt * units.fs).run(steps)
 
     config = MdParameters(
-        temperature=300.0,
-        time_step=dt,
-        friction_coefficient=0.0,
-        thermostat_time_constant=1e10,
-        target_pressure=0.0,
-        pressure_coupling_time=1e10,
-        compressibility=1e-5,
+        temperature=300.0 * u.K,
+        time_step=dt * u.fs,
+        friction_coefficient=0.0 / u.fs,
+        thermostat_time_constant=1e10 * u.fs,
+        target_pressure=0.0 * u.bar,
+        pressure_coupling_time=1e10 * u.fs,
+        compressibility=1e-5 / u.bar,
         minimum_scale_factor=1.0,
         integrator="verlet",
     )
     particles, systems = md_state_from_ase(atoms, config)
-    # kUPS's time unit is ASE's, so the momenta carry over as they are.
+    # ASE's time unit is Å sqrt(amu / eV), which leaves momenta in sqrt(amu eV).
+    ase_momentum = (u.amu * u.eV) ** Fraction(1, 2)
     particles = bind(particles, lambda t: t.data.momenta).set(
-        jnp.asarray(atoms.get_momenta())
+        jnp.asarray(atoms.get_momenta()) * ase_momentum
     )
-    cutoffs = Table.arange(jnp.full(1, mliap.model.cutoff), label=SystemId)
+    cutoffs = Table.arange(jnp.full(1, mliap.model.cutoff) * u.angstrom, label=SystemId)
     nl_params = UniversalNeighborlistParameters.estimate(
         particles.data.system.counts, systems, cutoffs
     )
@@ -305,12 +327,14 @@ def test_nve_matches_ase(frames, mliap, calculator):
 
     cell = atoms.cell.array
     frac = (
-        np.asarray(state.particles.data.positions) - reference.positions
+        np.asarray(state.particles.data.positions.to(u.angstrom)) - reference.positions
     ) @ np.linalg.inv(cell)
     frac -= np.round(frac)  # kUPS wraps positions into the cell
     assert np.abs(frac @ cell).max() < 1e-4
     np.testing.assert_allclose(
-        np.asarray(state.particles.data.momenta), reference.get_momenta(), atol=1e-4
+        np.asarray(state.particles.data.momenta.to(ase_momentum)),
+        reference.get_momenta(),
+        atol=1e-4,
     )
 
 
@@ -330,9 +354,7 @@ def test_overflow_grows_k_sel(frames, mliap, potential):
 
     out, generous = _evaluate(potential, _state([atoms], mliap.model.cutoff, k_sel=64))
     assert generous.upet_params.k_sel == 64
-    np.testing.assert_allclose(
-        second.value.data.total_energies.data, out.total_energies.data, rtol=1e-6
-    )
+    np.testing.assert_allclose(_energies(second.value.data), _energies(out), rtol=1e-6)
 
 
 def test_truncated_list_does_not_size_k_sel(frames, mliap, potential):
@@ -360,6 +382,4 @@ def test_truncated_list_does_not_size_k_sel(frames, mliap, potential):
     out_tiny, tiny = _evaluate(potential, tiny)
     out_settled, settled = _evaluate(potential, settled)
     assert tiny.upet_params.k_sel == settled.upet_params.k_sel
-    np.testing.assert_allclose(
-        out_tiny.total_energies.data, out_settled.total_energies.data, rtol=1e-6
-    )
+    np.testing.assert_allclose(_energies(out_tiny), _energies(out_settled), rtol=1e-6)

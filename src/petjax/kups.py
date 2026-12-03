@@ -27,9 +27,11 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 
+from kups.core import units
 from kups.core.capacity import Capacity, LensCapacity
 from kups.core.cell import AnyPeriodicity
 from kups.core.data import Table
+from kups.core.geometry import Geometry, PositionsAndCell
 from kups.core.lens import Lens, View
 from kups.core.neighborlist import (
     AdaptiveNeighborList,
@@ -40,12 +42,12 @@ from kups.core.neighborlist import (
     NeighborListPoints,
 )
 from kups.core.patch import IdPatch, Patch, WithPatch
-from kups.core.potential import EMPTY_LENS, Energy, Potential, PotentialOut
+from kups.core.potential import EMPTY_LENS, Potential, PotentialOut
 from kups.core.typing import HasAtomicNumbers, HasCell, IsState, ParticleId, SystemId
+from kups.core.units import catalog as u
 from kups.core.utils.jax import dataclass, field
 from kups.core.utils.kahan import KahanSummand
 from kups.potential.common.energy import FullSumComposer, PotentialFromEnergy
-from kups.potential.common.geometry import Geometry, PositionsAndCell
 from kups.potential.common.graph import (
     GRAPH_GEOMETRY,
     GraphConstructor,
@@ -115,7 +117,7 @@ class UPETMliap:
 
     model: UPET = field(static=True)
     params: Any
-    cutoff: Table[SystemId, jax.Array]
+    cutoff: Table[SystemId, units.Length]
     shifts: jax.Array | None
     num_neighbors_adaptive: int = field(static=True)
     conditioning: Conditioning | None = field(static=True, default=None)
@@ -154,7 +156,7 @@ class UPETMliap:
         return cls(
             model=model,
             params=cast_floats(params, dtype),
-            cutoff=Table((SystemId(0),), jnp.array([float(cutoff)])),
+            cutoff=Table((SystemId(0),), jnp.array([float(cutoff)]) * u.angstrom),
             shifts=shifts,
             num_neighbors_adaptive=(
                 config["num_neighbors_adaptive"]
@@ -186,7 +188,9 @@ UPETGraphInput = GraphPotentialInput[
 # -- the energy function --
 
 
-def upet_energy(inp: UPETGraphInput) -> WithPatch[Table[SystemId, Energy], IdPatch[Any]]:
+def upet_energy(
+    inp: UPETGraphInput,
+) -> WithPatch[Table[SystemId, units.Energy], IdPatch[Any]]:
     """Per-system UPET energies on a kUPS graph; see the module docstring for
     the steps. Differentiable in positions and cell through the adaptive
     cutoffs (``truncate_edges`` carries the implicit-function-theorem step)."""
@@ -203,7 +207,7 @@ def upet_energy(inp: UPETGraphInput) -> WithPatch[Table[SystemId, Energy], IdPat
 
     indices = edges.indices.indices_in(particles.keys)
     pair_mask = (indices < n).all(axis=-1)
-    R_ij = edges.difference_vectors(particles, systems)[:, 0]
+    R_ij = edges.difference_vectors(particles, systems).to(u.angstrom)[:, 0]
     order = center_order(indices[:, 0], pair_mask)
     centers, others = indices[order, 0], indices[order, 1]
     cell_shifts, pair_mask, R_ij = edges.shifts[order, 0], pair_mask[order], R_ij[order]
@@ -257,7 +261,7 @@ def upet_energy(inp: UPETGraphInput) -> WithPatch[Table[SystemId, Energy], IdPat
     if mliap.shifts is not None:
         shifts = mliap.shifts[p.atomic_numbers].astype(energies.dtype)
         energies = energies + jnp.where(valid, shifts, 0.0)
-    return WithPatch(p.system.sum_over(energies), IdPatch[Any]())
+    return WithPatch(p.system.sum_over(energies * u.eV), IdPatch[Any]())
 
 
 # -- factories, mirroring kups.potential.mliap.tojax --
@@ -313,7 +317,7 @@ def make_upet_from_state(
     state: Lens[Any, IsUPETState],
     *,
     parameters: UPETMliap,
-    gradient: Lens[Geometry, PositionsAndCell] | None = None,
+    gradient: Lens[Geometry, PositionsAndCell[units.Length]] | None = None,
     neighborlist_factory: NeighborListFactory[Any] = AdaptiveNeighborList.from_state,
 ) -> Potential[Any, Any, Any, Patch[Any]]:
     """Bind the factory to a state carrying ``particles``, ``systems``,
