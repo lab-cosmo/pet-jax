@@ -113,9 +113,16 @@ class UPETMliap:
         num_neighbors_adaptive=None,
         conditioning=None,
         no_shadow=False,
+        matmul_precision="highest",
     ) -> "UPETMliap":
         """Load a pet-jax checkpoint directory. The model runs in ``dtype``;
-        shifts are added in the default float dtype (fp64 under x64)."""
+        shifts are added in the default float dtype (fp64 under x64).
+
+        ``matmul_precision`` sets ``jax_default_matmul_precision`` globally;
+        anything below ``"highest"`` allows TF32 on NVIDIA GPUs. ``None``
+        leaves the config alone."""
+        if matmul_precision is not None:
+            jax.config.update("jax_default_matmul_precision", matmul_precision)
         params, metadata = load_checkpoint(folder)
         config = metadata["config"]
         model = UPET(**config)

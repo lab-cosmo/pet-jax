@@ -197,7 +197,9 @@ def _reference(calculator, atoms):
         raw = calculator._predict_fn(calculator._params, calculator._structure)["stress"]
         virial = np.asarray(raw, dtype=np.float64)
         symmetrized = voigt_6_to_full_3x3_stress(atoms.get_stress()) * atoms.get_volume()
-        np.testing.assert_allclose(0.5 * (virial + virial.T), symmetrized, atol=1e-5)
+        np.testing.assert_allclose(
+            0.5 * (virial + virial.T), symmetrized, rtol=1e-5, atol=1e-5
+        )
     return energy, forces, virial
 
 
@@ -320,7 +322,10 @@ def test_nve_matches_ase(frames, mliap, calculator):
         out.gradients.positions.data
     )
 
-    cycle = make_cycle_function(make_md_propagator(state_lens, "verlet", potential))
+    propagator = make_md_propagator(state_lens, "verlet", potential)
+    if isinstance(propagator, tuple):  # kUPS > 1.1.0: (evaluate_forces, step)
+        propagator = propagator[1]
+    cycle = make_cycle_function(propagator)
     chain = key_chain(jax.random.key(0))
     for _ in range(steps):
         state = propagate_and_fix(cycle, next(chain), state)

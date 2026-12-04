@@ -53,6 +53,22 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip_extended)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def highest_matmul_precision():
+    """Exact fp32 matmuls on GPU: the calculator's default ("high") allows
+    TF32, whose errors are far above the tolerances here."""
+    from petjax.calculator import UPETCalculator
+
+    init = UPETCalculator.__init__
+
+    def patched(self, *args, **kwargs):
+        init(self, *args, **{"matmul_precision": "highest", **kwargs})
+
+    UPETCalculator.__init__ = patched
+    yield
+    UPETCalculator.__init__ = init
+
+
 @pytest.fixture(scope="session")
 def assets_dir():
     return ASSETS
