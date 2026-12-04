@@ -137,8 +137,8 @@ class Backbone(nn.Module):
     ``num_gnn_layers`` × cutoff from their center, like the node features,
     instead of one cutoff further (with one layer, strictly local). Message
     passing between earlier layers is unchanged, and the node features are not
-    affected. A training-time option: metatrain's PET has no equivalent,
-    so such a model cannot be exported. Its parameter tree lacks the last
+    affected. metatrain's PET has no such option, so this is only for models
+    trained in JAX. The parameter tree of such a model lacks the last
     layer's ``comb_norms_*`` / ``comb_mlps_*``; loading a checkpoint that has
     them leaves those entries silently unused.
 
