@@ -1,26 +1,12 @@
-"""Run UPET as a kUPS potential.
+"""Run UPET as a kUPS (https://github.com/cusp-ai-oss/kups) potential.
 
-kUPS (https://github.com/cusp-ai-oss/kups) rebuilds the raw neighbour list on
-the device every step, batches independent systems in one program, and
-differentiates an energy function over positions and cell. This module is
-that energy function plus the two factories kUPS's own model bridges
-(``tojax``, ``torch``) offer. Optional: ``pip install "pet-jax[kups]"``,
-Python >= 3.12.
+``upet_energy`` is the energy function; ``make_upet_potential`` and
+``make_upet_from_state`` wrap it like kUPS's ``tojax`` factories. Needs
+``pip install "pet-jax[kups]"`` and Python >= 3.12.
 
-Per call, all inside kUPS's jit:
-
-1. pad the particle table by one dummy row. kUPS's out-of-bounds sentinel
-   index is the atom count, which is exactly pet-jax's dummy atom;
-2. take per-edge displacements off the ``Edges`` (per-system cells), sort by
-   center and build the reverse map on the device;
-3. run ``truncate_edges`` at the static ``k_sel`` held on the state. Its
-   ``overflow`` becomes a kUPS runtime assertion whose fix grows ``k_sel``
-   (``UPETParameters``) and reruns the step, the way kUPS grows its own
-   neighbour-list capacities;
-4. sum the per-atom energies per system.
-
-The calculator's two-phase design (host-side sizing, in-JIT selection) is
-not needed here: kUPS's assertion-and-fix loop is the sizing.
+kUPS builds the raw neighbour list. ``k_sel`` lives on the state
+(``UPETParameters``) and grows through kUPS's assertion-and-fix loop, which
+replaces the calculator's host-side sizing.
 """
 
 import numpy as np
@@ -71,25 +57,21 @@ class IsUPETParticles(NeighborListPoints, HasAtomicNumbers, Protocol):
 
 
 class Conditioning(Protocol):
-    """Per-system total charge and spin multiplicity for a conditioned
-    checkpoint, read off the systems table. Integer arrays of shape
-    ``(n_systems,)``, validated by the caller: an out-of-range value indexes
-    an embedding table inside jit and yields NaN rather than an error."""
+    """Returns per-system charge and spin multiplicity, integer arrays of
+    shape ``(n_systems,)``. Not validated: out-of-range values give NaN."""
 
     def __call__(self, systems: Table[SystemId, Any]) -> tuple[jax.Array, jax.Array]: ...
 
 
 @dataclass
 class UPETParameters:
-    """Sizing state for the adapter, held on the simulation state next to
-    kUPS's ``neighborlist_params``.
+    """Capacity of the selected neighbour list, held on the state.
 
     Attributes:
-        k_sel: Neighbours per atom the selected list is packed to. Grown by
-            the overflow fix; start it near the checkpoint's
-            ``num_neighbors_adaptive`` times two.
-        growth_base: Growth factor of the fix: ``k_sel`` becomes the next
-            power of this base at or above the largest selected count.
+        k_sel: Neighbours per atom. Grows on overflow; twice the checkpoint's
+            ``num_neighbors_adaptive`` is a good start.
+        growth_base: On overflow, ``k_sel`` becomes the next power of this
+            base that fits.
     """
 
     k_sel: int = field(static=True)
@@ -98,20 +80,17 @@ class UPETParameters:
 
 @dataclass
 class UPETMliap:
-    """A converted checkpoint as kUPS sees it.
+    """A converted checkpoint for kUPS.
 
     Attributes:
-        model: The ``UPET`` module, with the adaptive-selection hypers.
-        params: Flax parameter tree, in the working dtype.
-        cutoff: Per-system raw neighbour-list radius. The trained cutoff
-            unless narrowed by ``cutoff_override`` (same risk as on the
-            calculator: the raw list must hold every pair selection reaches).
-        shifts: Composition shift per atomic number, ``(max_atomic_number + 1,)``,
-            NaN for species the checkpoint was not trained on so that such a
-            structure fails loudly; ``None`` for raw model energies.
+        model: The ``UPET`` module.
+        params: Flax parameters, in the working dtype.
+        cutoff: Per-system radius of the raw neighbour list.
+        shifts: Composition shift per atomic number, NaN for untrained
+            species; ``None`` for raw model energies.
         num_neighbors_adaptive: Per-atom selection target.
-        conditioning: Reads charge and spin multiplicity off the systems table
-            for a conditioned checkpoint; ``None`` otherwise.
+        conditioning: Reads charge and spin multiplicity off the systems
+            table; required for a conditioned checkpoint.
         no_shadow: Cut gradients through the adaptive cutoffs.
     """
 
@@ -135,9 +114,8 @@ class UPETMliap:
         conditioning=None,
         no_shadow=False,
     ) -> "UPETMliap":
-        """Load a pet-jax checkpoint directory. ``dtype`` is the working
-        dtype the params are cast to and inputs are cast to at the boundary;
-        kUPS applications run under x64, PET-MAD checkpoints ship fp32."""
+        """Load a pet-jax checkpoint directory. The model runs in ``dtype``;
+        shifts are added in the default float dtype (fp64 under x64)."""
         params, metadata = load_checkpoint(folder)
         config = metadata["config"]
         model = UPET(**config)
@@ -151,7 +129,7 @@ class UPETMliap:
             shifts = np.full(model.max_atomic_number + 1, np.nan, dtype=np.float64)
             for z, value in metadata["shifts"].items():
                 shifts[int(z)] = value
-            shifts = jnp.asarray(shifts, dtype=dtype)
+            shifts = jnp.asarray(shifts)
         cutoff = config["cutoff"] if cutoff_override is None else cutoff_override
         return cls(
             model=model,
@@ -173,8 +151,7 @@ class UPETMliap:
 
 
 class UPETInput(NamedTuple):
-    """What the energy function gets as ``parameters``: the bundle and the
-    capacity that carries ``k_sel`` and its fix."""
+    """``parameters`` of the energy function."""
 
     mliap: UPETMliap
     k_sel: Capacity[int]
@@ -191,16 +168,14 @@ UPETGraphInput = GraphPotentialInput[
 def upet_energy(
     inp: UPETGraphInput,
 ) -> WithPatch[Table[SystemId, units.Energy], IdPatch[Any]]:
-    """Per-system UPET energies on a kUPS graph; see the module docstring for
-    the steps. Differentiable in positions and cell through the adaptive
-    cutoffs (``truncate_edges`` carries the implicit-function-theorem step)."""
+    """Per-system UPET energies on a kUPS graph."""
     mliap, k_sel = inp.parameters
     model, dtype = mliap.model, mliap.dtype
     particles, systems, edges = inp.graph.particles, inp.graph.systems, inp.graph.edges
     p = particles.data
     n = particles.size
 
-    # The dummy atom is row n, where kUPS already points every padded edge.
+    # kUPS points padded edges at row n, pet-jax's dummy atom.
     valid = p.system.valid_mask
     atom_mask = jnp.pad(valid, (0, 1), constant_values=False)
     atomic_numbers = jnp.pad(p.atomic_numbers, (0, 1), constant_values=0)
@@ -212,12 +187,8 @@ def upet_energy(
     centers, others = indices[order, 0], indices[order, 1]
     cell_shifts, pair_mask, R_ij = edges.shifts[order, 0], pair_mask[order], R_ij[order]
     reverse = corresponding_edges(centers, others, cell_shifts, pair_mask)
-    # A kUPS edge buffer that overflowed comes back truncated with no flag
-    # (kUPS's own assertion fails and the cycle reruns, but every failed fix is
-    # applied at once). Missing neighbours push the adaptive cutoffs to the
-    # maximum and the counts up, and k_sel never shrinks, so size it only from
-    # a complete graph. A complete radius graph is symmetric: every real pair
-    # finds its reverse.
+    # kUPS silently truncates an overflowing edge list, which inflates the
+    # counts below. Only a complete (symmetric) list may grow k_sel.
     complete = jnp.all(
         ~pair_mask
         | (
@@ -243,8 +214,6 @@ def upet_energy(
         method=model.adaptive_cutoff_method,
         no_shadow=mliap.no_shadow,
     )
-    # pet-jax's overflow signal as a kUPS assertion: the fix grows k_sel on
-    # the state and the step is rerun at the new static width.
     k_sel.generate_assertion(jnp.where(complete, truncation.counts.max(), 0))
 
     conditioning = {}
@@ -259,8 +228,7 @@ def upet_energy(
     energies = model.apply(mliap.params, **truncated, **conditioning)
     energies = energies[:n].astype(p.positions.dtype)
     if mliap.shifts is not None:
-        shifts = mliap.shifts[p.atomic_numbers].astype(energies.dtype)
-        energies = energies + jnp.where(valid, shifts, 0.0)
+        energies = energies + jnp.where(valid, mliap.shifts[p.atomic_numbers], 0.0)
     return WithPatch(p.system.sum_over(energies * u.eV), IdPatch[Any]())
 
 
@@ -279,9 +247,7 @@ def make_upet_potential(
     patch_idx_view: View[Any, PotentialOut[Any, Any]] | None = None,
     out_cache_lens: Lens[Any, KahanSummand[PotentialOut[Any, Any]]] | None = None,
 ) -> PotentialFromEnergy[Any, UPETGraphInput, Any, Any, Patch[Any]]:
-    """The state-agnostic factory: views into the state for particles,
-    systems, a cutoff-bound neighbour list, the model bundle and the
-    ``k_sel`` capacity, plus the gradient and Hessian lenses kUPS wants."""
+    """UPET potential from views into an arbitrary state."""
     graph = GraphConstructor(
         particles=particles_view,
         systems=systems_view,
@@ -320,12 +286,9 @@ def make_upet_from_state(
     gradient: Lens[Geometry, PositionsAndCell[units.Length]] | None = None,
     neighborlist_factory: NeighborListFactory[Any] = AdaptiveNeighborList.from_state,
 ) -> Potential[Any, Any, Any, Patch[Any]]:
-    """Bind the factory to a state carrying ``particles``, ``systems``,
-    ``neighborlist_params`` and ``upet_params``. ``gradient`` is a kUPS
-    relaxation filter (``POSITIONS_AND_CELL``, ``FRECHET_FILTER``, ...);
-    ``None`` computes energies only. The neighbour list is built at the
-    bundle's cutoff; the ``k_sel`` capacity's fix writes back through
-    ``state``."""
+    """UPET potential for a state with ``particles``, ``systems``,
+    ``neighborlist_params`` and ``upet_params``. ``gradient`` is a kUPS filter
+    such as ``POSITIONS_AND_CELL``; ``None`` gives energies only."""
     gradient_lens = EMPTY_LENS if gradient is None else GRAPH_GEOMETRY.nest(gradient)
     k_sel_lens = state.focus(lambda x: x.upet_params).focus(lambda x: x.k_sel)
 
