@@ -343,6 +343,24 @@ def test_nve_matches_ase(frames, mliap, calculator):
     )
 
 
+def test_float32_shifts_warn(pet_mad_xs_checkpoint):
+    """Shifts in fp32 warn; fp64 shifts and raw model energies do not."""
+    import warnings
+
+    if jax.config.jax_enable_x64:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert (
+                UPETMliap.from_checkpoint(pet_mad_xs_checkpoint).shifts.dtype == "float64"
+            )
+        return
+    with pytest.warns(UserWarning, match="float32"):
+        UPETMliap.from_checkpoint(pet_mad_xs_checkpoint)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        UPETMliap.from_checkpoint(pet_mad_xs_checkpoint, add_offset=False)
+
+
 def test_overflow_grows_k_sel(frames, mliap, potential):
     """Starting from k_sel=1 the first call fails its assertion; the fix grows
     k_sel to cover the largest selected count and the rerun holds, with the

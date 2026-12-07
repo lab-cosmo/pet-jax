@@ -175,7 +175,7 @@ What to know:
 - kUPS applications enable x64; checkpoints ship fp32. `UPETMliap.from_checkpoint(dtype=...)` sets the working dtype the params are cast to and inputs are cast to at the boundary.
 - `UPETMliap.from_checkpoint` sets `jax_default_matmul_precision` to `"highest"` (exact fp32 matmuls on GPU; anything lower allows TF32). Pass `matmul_precision=None` to leave the global config alone.
 - A conditioned checkpoint needs `conditioning`, a function reading per-system `charge` and `spin_multiplicity` arrays off the systems table; values are validated by you.
-- Composition shifts are added inside the energy function (`add_offset=False` for raw model energies). A species the checkpoint was not trained on gives NaN.
+- Composition shifts are added inside the energy function (`add_offset=False` for raw model energies), in fp64 under x64. Without x64 they are added in fp32, which costs digits in the total energies, and `from_checkpoint` warns. A species the checkpoint was not trained on gives NaN.
 
 ## Checkpoint format
 

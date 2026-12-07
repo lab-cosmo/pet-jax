@@ -13,6 +13,8 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 
+import warnings
+
 from kups.core import units
 from kups.core.capacity import Capacity, LensCapacity
 from kups.core.cell import AnyPeriodicity
@@ -116,7 +118,8 @@ class UPETMliap:
         matmul_precision="highest",
     ) -> "UPETMliap":
         """Load a pet-jax checkpoint directory. The model runs in ``dtype``;
-        shifts are added in the default float dtype (fp64 under x64).
+        shifts are added in the default float dtype: fp64 under x64, fp32
+        with a warning otherwise.
 
         ``matmul_precision`` sets ``jax_default_matmul_precision`` globally;
         anything below ``"highest"`` allows TF32 on NVIDIA GPUs. ``None``
@@ -133,6 +136,14 @@ class UPETMliap:
             )
         shifts = None
         if add_offset:
+            if not jax.config.jax_enable_x64:
+                warnings.warn(
+                    "without jax_enable_x64 the composition shifts are added and "
+                    "summed in float32, which costs digits in the total energies "
+                    "(forces are unaffected). Enable x64, or pass add_offset=False "
+                    "for raw model energies.",
+                    stacklevel=2,
+                )
             shifts = np.full(model.max_atomic_number + 1, np.nan, dtype=np.float64)
             for z, value in metadata["shifts"].items():
                 shifts[int(z)] = value
