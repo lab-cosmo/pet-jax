@@ -1,6 +1,4 @@
-"""The kUPS adapter against the ASE calculator: same checkpoint, same
-structures, energies, forces and virial; batched systems equal separate
-ones; the overflow fix grows k_sel through kUPS's assertion loop."""
+"""The kUPS adapter against ``UPETCalculator``."""
 
 import numpy as np
 import jax
@@ -66,9 +64,7 @@ def conditioning(systems):
 
 
 def _kups_frame(atoms):
-    """The same structure in kUPS's frame: lower-triangular cell, positions
-    rotated along, a bounding box for a molecule. Energies are invariant,
-    forces compare in this frame."""
+    """Rotate to a lower-triangular cell, as kUPS wants; box a molecule."""
     if not atoms.pbc.any():
         rotated = Atoms(
             atoms.numbers, positions=atoms.positions, cell=np.eye(3) * VACUUM_BOX
@@ -87,7 +83,7 @@ def _kups_frame(atoms):
 
 
 def _state(frames, cutoff, k_sel):
-    """One kUPS state holding ``frames`` (all in kUPS's frame, same pbc)."""
+    """One kUPS state holding ``frames``."""
     pbc = tuple(bool(x) for x in frames[0].pbc)
     assert all(tuple(bool(x) for x in f.pbc) == pbc for f in frames)
     n = sum(len(f) for f in frames)
@@ -121,7 +117,7 @@ def _state(frames, cutoff, k_sel):
 
 
 def _evaluate(potential, state):
-    """Run with kUPS's assertion loop: fix capacities until the result holds."""
+    """Evaluate, fixing capacities until no assertion fails."""
     fn = as_result_function(potential)
     for _ in range(10):
         result = fn(state)
@@ -141,11 +137,7 @@ def _position_gradients(out):
 
 def _virial(state, out):
     """Lower triangle of ``dE/d(strain) = r^T g + h^T G`` from kUPS's
-    gradients, the way its stress observable assembles it. kUPS keeps ``G`` on
-    the six lower-triangular entries of ``h`` only, which fixes the lower
-    triangle of ``h^T G`` exactly for lower-triangular ``h``. The upper
-    triangle is what a rotation-invariant model would make symmetric; PET is
-    not one, so only the lower triangle is comparable to the raw virial."""
+    gradients. kUPS only has the lower triangle of the cell gradient ``G``."""
     r = np.asarray(state.particles.data.positions.to(u.angstrom), dtype=np.float64)
     g = np.asarray(_position_gradients(out), dtype=np.float64)
     system = np.asarray(state.particles.data.system.raw_indices)
@@ -184,10 +176,9 @@ def potential(mliap):
 
 
 def _reference(calculator, atoms):
-    """Energy, forces and the raw strain derivative ``dE/d(strain)``. The raw
-    virial is read off the calculator's forward rather than its Voigt stress:
-    PET is not rotationally equivariant by construction, so the raw virial is
-    not symmetric, and the Voigt form averages the two triangles."""
+    """Energy, forces and the raw ``dE/d(strain)`` from the calculator. The
+    Voigt stress would not do: it symmetrises, and PET's virial is not
+    symmetric."""
     atoms = atoms.copy()
     atoms.calc = calculator
     energy = atoms.get_potential_energy()
@@ -205,10 +196,8 @@ def _reference(calculator, atoms):
 
 @pytest.mark.parametrize("index", (*PERIODIC, MOLECULE))
 def test_matches_calculator(frames, mliap, calculator, potential, index):
-    """Energy, forces and the lower triangle of the raw virial of one
-    structure agree with the calculator to fp32 rounding (the raw lists differ:
-    dense on the device vs vesin with a skin, but the adaptive selection sees
-    the same pairs)."""
+    """Energy, forces and the lower triangle of the virial agree with the
+    calculator to fp32 rounding."""
     atoms = frames[index]
     energy, forces, virial = _reference(calculator, atoms)
     state = _state([atoms], mliap.model.cutoff, k_sel=1)
@@ -242,8 +231,7 @@ def test_batched_equals_separate(frames, mliap, potential):
 
 @pytest.mark.parametrize("index", (PERIODIC[0], MOLECULE))
 def test_conditioned_matches_calculator(assets_dir, index):
-    """A charge/spin conditioned checkpoint reads the per-system values off
-    the systems table and agrees with the calculator reading ``atoms.info``."""
+    """Charge and spin read off the systems table agree with the calculator."""
     checkpoint = assets_dir / "checkpoints" / "pet-omol-s"
     dataset = assets_dir / "test_mini_conditioned.xyz"
     if not (checkpoint / "model.msgpack").exists() or not dataset.exists():
@@ -263,9 +251,7 @@ def test_conditioned_matches_calculator(assets_dir, index):
 
 
 def test_nve_matches_ase(frames, mliap, calculator):
-    """A few velocity-Verlet steps through kUPS's MD propagator land where
-    ASE's do, with the forces seeded on the state the way the first half-kick
-    expects them (kUPS's own driver starts from zero and warms up)."""
+    """Five velocity-Verlet steps through kUPS's MD propagator match ASE's."""
     from fractions import Fraction
 
     from ase import units
@@ -317,6 +303,7 @@ def test_nve_matches_ase(frames, mliap, calculator):
     potential = make_upet_from_state(
         state_lens, parameters=mliap, gradient=POSITIONS_AND_CELL
     )
+    # kUPS's Verlet takes its first half-kick from the forces on the state.
     out, state = _evaluate(potential, state)
     state = bind(state, lambda s: s.particles.data.position_gradients).set(
         out.gradients.positions.data
@@ -362,9 +349,7 @@ def test_float32_shifts_warn(pet_mad_xs_checkpoint):
 
 
 def test_overflow_grows_k_sel(frames, mliap, potential):
-    """Starting from k_sel=1 the first call fails its assertion; the fix grows
-    k_sel to cover the largest selected count and the rerun holds, with the
-    same energy as a generously sized start."""
+    """From k_sel=1 the first call fails, the fix grows k_sel, the rerun holds."""
     atoms = frames[PERIODIC[0]]
     fn = as_result_function(potential)
     state = _state([atoms], mliap.model.cutoff, k_sel=1)
@@ -381,11 +366,9 @@ def test_overflow_grows_k_sel(frames, mliap, potential):
 
 
 def test_truncated_list_does_not_size_k_sel(frames, mliap, potential):
-    """kUPS neighbour-list capacities that are too small give a truncated edge
-    list in the same cycle whose assertion repairs them; the adaptive cutoffs
-    on that list are too wide and the counts too high. k_sel must be sized
-    only once the list is complete: starting from tiny list capacities ends at
-    the same k_sel as starting from kUPS's estimate."""
+    """Too-small kUPS list capacities give a truncated edge list, whose counts
+    are too high. They must not size k_sel: a tiny start ends at the same
+    k_sel as kUPS's estimate."""
     atoms = frames[PERIODIC[0]]
     settled = _state([atoms], mliap.model.cutoff, k_sel=1)
     tiny = State(
