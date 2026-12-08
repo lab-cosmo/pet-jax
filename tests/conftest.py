@@ -53,6 +53,26 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip_extended)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def highest_matmul_precision():
+    """Every ``UPETCalculator`` built in the tests defaults to
+    ``matmul_precision="highest"``, unless the test passes its own value.
+
+    The calculator's default, "high", lets NVIDIA GPUs run fp32 matmuls in
+    TF32, and those errors exceed the test tolerances."""
+    from petjax.calculator import UPETCalculator
+
+    original_init = UPETCalculator.__init__
+
+    def init_with_highest(self, *args, **kwargs):
+        kwargs.setdefault("matmul_precision", "highest")
+        original_init(self, *args, **kwargs)
+
+    UPETCalculator.__init__ = init_with_highest
+    yield
+    UPETCalculator.__init__ = original_init
+
+
 @pytest.fixture(scope="session")
 def assets_dir():
     return ASSETS

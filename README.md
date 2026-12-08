@@ -138,6 +138,45 @@ For the design rationale and more details, see [`src/petjax/README.md`](src/petj
 - **Charge and spin conditioning**: a checkpoint trained with `system_conditioning` embeds the total charge and the spin multiplicity of each structure and adds them to the node features after every GNN layer, so the same geometry can give different predictions for different electronic states. The calculator reads them from `atoms.info["charge"]` and `atoms.info["spin_multiplicity"]`, the keys `metatrain`'s readers use; a missing key means neutral (0) or singlet (1), as upstream defaults, and a change in either invalidates the cached results like a change in positions would. Values must be integers within the checkpoint's `max_charge` / `max_spin_multiplicity` range, checked host-side. Unconditioned checkpoints ignore both keys.
 - **Non-conservative forces/stress**: PET-MAD checkpoints also carry direct force/stress heads. Pass `direct_forces=True` / `direct_stress=True` to `from_checkpoint` to read forces/stress straight from those heads (skipping autodiff — cheaper, no double-backward) instead of differentiating the energy. The default stays conservative (autodiff). Both reproduce the metatrain reference to fp32; for forces the per-structure mean is subtracted to remove the spurious net force the direct head would otherwise leave (matching metatrain's calculator).
 
+## Running under kUPS
+
+[kUPS](https://github.com/cusp-ai-oss/kups) is CuspAI's JAX simulation toolkit: MD, relaxation and Monte Carlo loops that run entirely on the device, with the neighbour list rebuilt there every step and many independent systems batched into one program. `petjax.kups` runs a converted checkpoint as a kUPS potential. It is an optional extra, and kUPS needs Python 3.12:
+
+```bash
+pip install "pet-jax[kups]"
+```
+
+The adapter takes a kUPS state that carries, next to kUPS's own `particles`, `systems` and `neighborlist_params`, a `UPETParameters` with the packed neighbour count `k_sel`:
+
+```python
+from kups.application.potential.filter import POSITIONS_AND_CELL
+from kups.core.lens import lens
+from kups.core.result import as_result_function
+from petjax.kups import UPETMliap, UPETParameters, make_upet_from_state
+
+model = UPETMliap.from_checkpoint("checkpoints/pet-mad-xs")
+potential = make_upet_from_state(
+    lens(lambda s: s, cls=MyState), parameters=model, gradient=POSITIONS_AND_CELL
+)
+
+evaluate = as_result_function(potential)
+result = evaluate(state)
+state = result.fix_or_raise(state)  # grows k_sel (and kUPS's list capacities) if needed
+out = evaluate(state).value.data   # per-system energies, dE/dr, dE/dcell
+```
+
+Inside kUPS's propagators that fix loop runs on its own: start `k_sel` small and it grows on the first overflow. Several systems in one state are evaluated together.
+
+What to know:
+
+- kUPS keeps cells lower-triangular; build the state with `kups.application.utils.particles.particles_from_ase` or rotate yourself with `kups.core.cell.to_lower_triangular`. Forces come back in that frame.
+- kUPS values carry units: put positions, cells and cutoffs on the state as quantities (`positions * u.angstrom`) and read results with `.to(u.eV)` or `.to(u.eV / u.angstrom)`.
+- kUPS's stress is built from the lower triangle of the virial, the calculator's from both triangles. PET is not rotation-invariant, so the two differ slightly in the shear components (0.4 % on the test structures).
+- Enable x64, as kUPS applications do. The model still runs in fp32 (`dtype=...` changes that), but the composition shifts are then added in fp64; without x64 they are added in fp32 and `from_checkpoint` warns. `add_offset=False` gives raw model energies.
+- `from_checkpoint` sets `jax_default_matmul_precision` to `"highest"`; pass `matmul_precision=None` to leave the global config alone.
+- A conditioned checkpoint needs `conditioning`, a function reading per-system `charge` and `spin_multiplicity` off the systems table. The values are not validated.
+- A species the checkpoint was not trained on gives NaN.
+
 ## Checkpoint format
 
 `pet-jax` checkpoints are a directory with two files:
@@ -227,9 +266,9 @@ PRs that change anything user-visible add a line to the **Unreleased** section o
 
 ## Status
 
-Working: inference, forces, stress, BFGS/FIRE relaxations, cell optimization, `metatrain` checkpoint conversion, charge/spin conditioning, parity with upstream PET.
+Working: inference, forces, stress, BFGS/FIRE relaxations, cell optimization, `metatrain` checkpoint conversion, charge/spin conditioning, parity with upstream PET, running as a kUPS potential (batched systems, device-side MD and relaxation loops).
 
-Not yet: training (use `metatrain` directly), batched multi-structure inference in the calculator (single-structure only), GPU performance tuning.
+Not yet: training (use `metatrain` directly), batched multi-structure inference in the calculator (single-structure only; batch through kUPS), GPU performance tuning.
 
 ## License
 

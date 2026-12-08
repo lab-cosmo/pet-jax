@@ -47,6 +47,8 @@ Changelog = "https://github.com/lab-cosmo/pet-jax/blob/main/CHANGELOG.md"
 convert = ["torch", "metatomic-torch", "metatrain>=2026.3"]
 # In-JIT neighbor lists (`get_neighbor_list_fn`).
 vesin-jax = ["vesin-jax>=0.7.0rc1"]
+# The kUPS adapter (petjax.kups); kUPS itself needs Python 3.12.
+kups = ["kups>=1.1.0; python_version >= '3.12'"]
 
 [project.scripts]
 petjax-convert = "petjax.cli:convert_main"

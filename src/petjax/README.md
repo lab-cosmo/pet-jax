@@ -21,6 +21,12 @@ The top-level README explains the 2-phase split (outside JIT = build + size; ins
 - The reverse-pair map is built via the index chain `raw_to_sel[reverse_raw[sel_to_raw]]`, not by search-by-value. The latter is ambiguous when an atom is its own neighbour through multiple periodic images.
 - `value_and_grad(..., argnums=(positions, strain))` gives forces and the virial stress in one pass. Composition shifts (linear in atomic numbers) are added post-JIT in Python fp64 so they contribute zero to forces with no precision loss.
 
+**Under kUPS** — `kups.upet_energy`, traced inside kUPS's jitted propagator
+
+- Reuses the in-JIT half: `center_order`, `corresponding_edges`, `truncate_edges`, `model.apply`. kUPS points padded edges at the atom count, which is pet-jax's dummy atom after padding the particle arrays by one row.
+- `k_sel` is a static field on the state. `Truncation.counts.max()` feeds a kUPS capacity assertion; on overflow kUPS grows `k_sel` and reruns the step. The counts only grow `k_sel` while every earlier assertion holds (`check_assertions`): when kUPS's own list buffers overflow it returns a truncated list and reports that as a failed assertion, and the counts on a truncated list are too high.
+- Gradients come from kUPS's `PotentialFromEnergy`, w.r.t. positions and the six lower-triangular cell entries.
+
 **Per-step orchestration** — `UPETCalculator.calculate`
 
 - The Verlet skin check skips the raw-NL rebuild while displacements stay below the skin. Position-only updates re-derive `R_ij` inside JIT from cached cell shifts and avoid all host-side work.
