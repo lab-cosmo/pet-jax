@@ -72,8 +72,9 @@ class UPETParameters:
     Attributes:
         k_sel: Neighbours per atom. Grows on overflow; twice the checkpoint's
             ``num_neighbors_adaptive`` is a good start.
-        growth_base: On overflow, ``k_sel`` becomes the next power of this
-            base that fits.
+        growth_base: On overflow, ``k_sel`` is rounded up from the largest
+            selected count to the next integer power of this base (1.25: at
+            most 25 % above the count).
     """
 
     k_sel: int = field(static=True)
