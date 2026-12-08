@@ -6,6 +6,8 @@ Every PR that changes something a user can see adds a line under **Unreleased**,
 
 ## Unreleased
 
+## [0.1.2] - 2026-12-08
+
 ### Added
 
 - `petjax.kups` runs a checkpoint as a [kUPS](https://github.com/cusp-ai-oss/kups) potential. Needs the new `kups` extra.
