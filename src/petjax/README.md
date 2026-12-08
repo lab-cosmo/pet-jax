@@ -24,7 +24,7 @@ The top-level README explains the 2-phase split (outside JIT = build + size; ins
 **Under kUPS** — `kups.upet_energy`, traced inside kUPS's jitted propagator
 
 - Reuses the in-JIT half: `center_order`, `corresponding_edges`, `truncate_edges`, `model.apply`. kUPS points padded edges at the atom count, which is pet-jax's dummy atom after padding the particle arrays by one row.
-- `k_sel` is a static field on the state. `Truncation.counts.max()` feeds a kUPS capacity assertion; on overflow kUPS grows `k_sel` and reruns the step. Only a complete edge list (every pair has its reverse) may grow it, because kUPS silently truncates an overflowing list and that inflates the counts.
+- `k_sel` is a static field on the state. `Truncation.counts.max()` feeds a kUPS capacity assertion; on overflow kUPS grows `k_sel` and reruns the step. The counts only grow `k_sel` while every earlier assertion holds (`check_assertions`): when kUPS's own list buffers overflow it returns a truncated list and reports that as a failed assertion, and the counts on a truncated list are too high.
 - Gradients come from kUPS's `PotentialFromEnergy`, w.r.t. positions and the six lower-triangular cell entries.
 
 **Per-step orchestration** — `UPETCalculator.calculate`

@@ -16,6 +16,7 @@ import jax.numpy as jnp
 import warnings
 
 from kups.core import units
+from kups.core.assertion import check_assertions
 from kups.core.capacity import Capacity, LensCapacity
 from kups.core.cell import AnyPeriodicity
 from kups.core.data import Table
@@ -206,17 +207,10 @@ def upet_energy(
     centers, others = indices[order, 0], indices[order, 1]
     cell_shifts, pair_mask, R_ij = edges.shifts[order, 0], pair_mask[order], R_ij[order]
     reverse = corresponding_edges(centers, others, cell_shifts, pair_mask)
-    # kUPS silently truncates an overflowing edge list, which inflates the
-    # counts below. Only a complete (symmetric) list may grow k_sel.
-    complete = jnp.all(
-        ~pair_mask
-        | (
-            pair_mask[reverse]
-            & (centers[reverse] == others)
-            & (others[reverse] == centers)
-            & (cell_shifts[reverse] == -cell_shifts).all(axis=-1)
-        )
-    )
+    # kUPS truncates an overflowing edge list and reports it as a failed
+    # assertion; counts on a truncated list are too high, so they must not
+    # grow k_sel.
+    complete = check_assertions(pair_mask)
 
     truncated, truncation = truncate_edges(
         R_ij.astype(dtype),
