@@ -165,17 +165,17 @@ state = result.fix_or_raise(state)  # grows k_sel (and kUPS's list capacities) i
 out = evaluate(state).value.data   # per-system energies, dE/dr, dE/dcell
 ```
 
-Inside kUPS's propagators the same assertion-and-fix loop runs automatically, so `k_sel` is sized the way kUPS sizes its own neighbour-list capacities: start it small, it grows on the first overflow. It is sized only from a complete edge list, so when kUPS's own list capacities are still being repaired (they start from a density estimate that misjudges clusters in vacuum) `k_sel` waits one cycle rather than growing from a truncated list. There is no host-side sizing pass and no Verlet skin; the raw list comes from kUPS at the checkpoint's cutoff. Several systems in one state are evaluated together, each getting its own energy and gradients, and must share their periodicity (a kUPS `Cell` has one periodicity mask).
+Inside kUPS's propagators that fix loop runs on its own: start `k_sel` small and it grows on the first overflow. Several systems in one state are evaluated together.
 
 What to know:
 
-- kUPS keeps cells lower-triangular; build the state with `kups.application.utils.particles.particles_from_ase` or rotate yourself with `kups.core.cell.to_lower_triangular`. Energies are invariant, forces come back in that frame.
-- The cell gradient lives on the six lower-triangular entries of the cell. For a rotation-invariant model that fixes the whole (symmetric) virial; PET is not one, and its raw strain derivative is slightly asymmetric. kUPS's stress observable mirrors the lower triangle, the calculator's Voigt stress averages the two triangles, and they differ by the model's rotational non-invariance (0.4 % of the shear components on the mini set). The lower triangle agrees to fp32 rounding.
-- kUPS values carry units: positions, cells and cutoffs on the state are `kups.core.units` quantities (`positions * u.angstrom`), and the energies and gradients come back as quantities too, read with `.to(u.eV)` or `.to(u.eV / u.angstrom)`. The model itself works in Å and eV.
-- kUPS applications enable x64; checkpoints ship fp32. `UPETMliap.from_checkpoint(dtype=...)` sets the working dtype the params are cast to and inputs are cast to at the boundary.
-- `UPETMliap.from_checkpoint` sets `jax_default_matmul_precision` to `"highest"` (exact fp32 matmuls on GPU; anything lower allows TF32). Pass `matmul_precision=None` to leave the global config alone.
-- A conditioned checkpoint needs `conditioning`, a function reading per-system `charge` and `spin_multiplicity` arrays off the systems table; values are validated by you.
-- Composition shifts are added inside the energy function (`add_offset=False` for raw model energies), in fp64 under x64. Without x64 they are added in fp32, which costs digits in the total energies, and `from_checkpoint` warns. A species the checkpoint was not trained on gives NaN.
+- kUPS keeps cells lower-triangular; build the state with `kups.application.utils.particles.particles_from_ase` or rotate yourself with `kups.core.cell.to_lower_triangular`. Forces come back in that frame.
+- kUPS values carry units: put positions, cells and cutoffs on the state as quantities (`positions * u.angstrom`) and read results with `.to(u.eV)` or `.to(u.eV / u.angstrom)`.
+- kUPS's stress is built from the lower triangle of the virial, the calculator's from both triangles. PET is not rotation-invariant, so the two differ slightly in the shear components (0.4 % on the test structures).
+- Enable x64, as kUPS applications do. The model still runs in fp32 (`dtype=...` changes that), but the composition shifts are then added in fp64; without x64 they are added in fp32 and `from_checkpoint` warns. `add_offset=False` gives raw model energies.
+- `from_checkpoint` sets `jax_default_matmul_precision` to `"highest"`; pass `matmul_precision=None` to leave the global config alone.
+- A conditioned checkpoint needs `conditioning`, a function reading per-system `charge` and `spin_multiplicity` off the systems table. The values are not validated.
+- A species the checkpoint was not trained on gives NaN.
 
 ## Checkpoint format
 
