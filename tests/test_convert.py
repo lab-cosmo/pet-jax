@@ -19,13 +19,14 @@ from petjax.convert import (
     _rename_key,
     _scatter_species_embeddings,
     _scope_key,
+    _select_variant,
 )
 
 
 def scope_of(state_dict_key):
     """Run one state-dict key through the pipeline, return its module scope.
 
-    The value only has to survive `_finalize_key`'s transpose, so any 2D array
+    The value only has to survive `_finalize_key`'s trapbeose, so any 2D array
     stands in for the real tensor.
     """
     renamed, _ = _finalize_key(_rename_key(state_dict_key), np.zeros((2, 3)))
@@ -123,3 +124,27 @@ def test_unknown_readout_target_rejected():
     """An unrecognized target must fail loudly, not land in energy_head."""
     with pytest.raises(ValueError, match="unknown readout target"):
         scope_of("node_heads.non_conservative_dipole.0.0.bias")
+
+
+VARIANT_STATE_DICT = {
+    "node_heads.energy.0.0.bias": "plain",
+    "node_heads.energy/pbe.0.0.bias": "pbe",
+    "node_last_layers.energy.0.energy___0.bias": "plain",
+    "node_last_layers.energy/pbe.0.energy/pbe___0.bias": "pbe",
+    "node_embedders.0.weight": "shared",
+}
+
+
+@pytest.mark.parametrize("variant, label", [(None, "plain"), ("pbe", "pbe")])
+def test_variant_selection(variant, label):
+    """The chosen variant's heads come out under the plain target names."""
+    assert _select_variant(VARIANT_STATE_DICT, variant) == {
+        "node_heads.energy.0.0.bias": label,
+        "node_last_layers.energy.0.energy___0.bias": label,
+        "node_embedders.0.weight": "shared",
+    }
+
+
+def test_missing_variant_rejected():
+    with pytest.raises(ValueError, match="no target variant 'r2scan'"):
+        _select_variant(VARIANT_STATE_DICT, "r2scan")
