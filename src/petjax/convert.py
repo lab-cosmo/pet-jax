@@ -3,12 +3,18 @@
 Reads the Lightning-style ``.ckpt`` directly — no ``mtt export`` / TorchScript
 intermediate. Accepts both layouts published on Hugging Face
 (``lab-cosmo/upet``): bare PET checkpoints (the pet-omat / pet-omad / … lines)
-and LLPR-wrapped ones (the PET-MAD releases; wrapper v3 or v4 — the wrapper
-state itself is never read). Inner PET checkpoint versions 10 through 16 are
-supported; the between-version differences (new hypers, the v13 scaler split,
-the v15 charge/spin conditioning, the v16 ``backend.`` state-dict prefix) are
-absorbed here, mirroring metatrain's own upgrade rules. Older checkpoints fail hard — run
-``mtt upgrade``; newer ones fail hard until pet-jax catches up.
+and LLPR-wrapped ones (the PET-MAD releases; the wrapper state itself is never
+read). Inner PET checkpoint versions 10 through 21 are supported; the
+between-version differences (new hypers, the v13 scaler split, the v15
+charge/spin conditioning, the v16 ``backend.`` state-dict prefix, the v17
+container layout that moves scaler and composition model out of the PET state
+dict) are absorbed here, mirroring metatrain's own upgrade rules. Older
+checkpoints fail hard — run ``mtt upgrade``; newer ones fail hard until pet-jax
+catches up.
+
+A checkpoint can carry several variants of its targets, each with its own
+readout heads, scales and composition shifts, named ``<target>/<variant>``
+(``energy/pbe`` next to ``energy``). One conversion takes one variant.
 
 Not every upstream change is versioned: PET-MAD v1.6 renamed the direct-force
 readout target from ``non_conservative_forces`` to ``non_conservative_force``
@@ -33,10 +39,10 @@ from marathon.io import write_msgpack, write_yaml
 # -- accepted checkpoint versions --
 
 OUTER_ARCH = "llpr"
-OUTER_VERSIONS = (3, 4)  # v3→v4 only reworks LLPR covariance buffers, never read
+OUTER_VERSIONS = (3, 4, 5, 6, 7)  # all changes are to LLPR state, never read
 INNER_ARCH = "pet"
 INNER_MIN_VERSION = 10  # v9 and older imply the Cosine cutoff era — rejected anyway
-INNER_MAX_VERSION = 16
+INNER_MAX_VERSION = 21
 
 # -- architecture knobs pet-jax hard-implements (must match the checkpoint) --
 
@@ -47,6 +53,14 @@ REQUIRED_HYPERS = {
     "featurizer_type": "feedforward",
     "cutoff_function": "Bump",
     "zbl": False,
+}
+
+# Readout hypers of metatrain ckpt v20. Checkpoints from before have none of
+# them, and the architecture these values describe.
+REQUIRED_READOUT_HYPERS = {
+    "head_type": "per_target",
+    "num_head_layers": 2,
+    "readout_type": None,
 }
 
 # -- subset of model_hypers pet-jax's UPET actually consumes --
@@ -68,8 +82,12 @@ CONFIG_KEYS = (
 # -- public API --
 
 
-def convert_checkpoint(ckpt_path, output_dir):
-    """Convert a metatrain ``.ckpt`` to pet-jax's ``model.msgpack`` + ``metadata.yaml``."""
+def convert_checkpoint(ckpt_path, output_dir, variant=None):
+    """Convert a metatrain ``.ckpt`` to pet-jax's ``model.msgpack`` + ``metadata.yaml``.
+
+    ``variant`` picks the target variant to convert, e.g. ``"pbe"`` for the
+    ``energy/pbe`` heads; ``None`` takes the plain targets.
+    """
     import metatomic.torch  # noqa: F401  (registers ModelMetadata ScriptObject)
     import torch
 
@@ -80,10 +98,11 @@ def convert_checkpoint(ckpt_path, output_dir):
     print(f"Loading {ckpt_path}...")
     ckpt = torch.load(str(ckpt_path), weights_only=False, map_location="cpu")
 
-    pet_ckpt = _unwrap_pet_checkpoint(ckpt)
+    pet_ckpt, buffers = _unwrap_pet_checkpoint(ckpt)
     state_dict = _strip_backend_prefix(pet_ckpt["best_model_state_dict"])
+    state_dict = _select_variant(state_dict, variant)
     _check_single_readout(state_dict)
-    meta = _extract_metadata(pet_ckpt)
+    meta = _extract_metadata(pet_ckpt, buffers, variant)
 
     if not meta["config"]["system_conditioning"]:
         # A checkpoint can carry conditioning weights it was told not to use
@@ -149,6 +168,7 @@ def load_checkpoint(checkpoint_dir):
     config.setdefault("system_conditioning", False)
     config.setdefault("max_charge", 10)
     config.setdefault("max_spin_multiplicity", 10)
+    config.setdefault("smooth_attention_cutoff", False)  # ckpt v18→v19 rule
     return params, metadata
 
 
@@ -185,34 +205,38 @@ def _strip_backend_prefix(state_dict):
 
 
 def _unwrap_pet_checkpoint(ckpt):
-    """Validate versions and return the inner PET dict — either the checkpoint
-    itself (bare PET, e.g. the pet-omat line) or the one nested inside the LLPR
-    wrapper (PET-MAD releases). The wrapper's own state is never read, so any
-    wrapper version that keeps the inner checkpoint at
-    ``wrapped_model_checkpoint`` is acceptable."""
-    arch = ckpt.get("architecture_name")
+    """Validate versions and return the inner PET checkpoint with the scaler
+    and composition buffers that go with it, see `_legacy_buffers`.
+
+    Up to PET v16 a checkpoint is the PET dict itself (bare PET, e.g. the
+    pet-omat line) or has it nested inside the LLPR wrapper's dict (PET-MAD
+    releases). From v17 on every such dict is the "core" of a container,
+    which holds scaler and additive models as checkpoints of their own next
+    to it. The LLPR wrapper's own state is never read."""
+    arch = _core(ckpt).get("architecture_name")
     if arch == OUTER_ARCH:
-        outer_ver = ckpt.get("model_ckpt_version")
+        outer_ver = _core(ckpt).get("model_ckpt_version")
         if outer_ver not in OUTER_VERSIONS:
             raise ValueError(
                 f"pet-jax accepts LLPR wrapper versions {OUTER_VERSIONS}; got "
                 f"v{outer_ver}. Run `uv run --with metatrain mtt upgrade` on the "
                 f".ckpt or fetch a newer release."
             )
-        inner = ckpt.get("wrapped_model_checkpoint")
-        if not isinstance(inner, dict):
+        wrapped = _core(ckpt).get("wrapped_model_checkpoint")
+        if not isinstance(wrapped, dict):
             raise ValueError(
                 "missing 'wrapped_model_checkpoint' in outer ckpt — the LLPR "
                 "wrapper is expected to carry the PET model nested inside."
             )
     elif arch == INNER_ARCH:
-        inner = ckpt
+        wrapped = ckpt
     else:
         raise ValueError(
             f"pet-jax expects a PET checkpoint, bare ({INNER_ARCH!r}) or "
             f"LLPR-wrapped ({OUTER_ARCH!r}); got architecture_name={arch!r}."
         )
 
+    inner = _core(wrapped)
     inner_arch = inner.get("architecture_name")
     inner_ver = inner.get("model_ckpt_version")
     if inner_arch != INNER_ARCH:
@@ -230,7 +254,68 @@ def _unwrap_pet_checkpoint(ckpt):
             f"pet-jax release knows about — update pet-jax."
         )
 
-    return inner
+    if inner is wrapped:
+        buffers = _legacy_buffers(inner["best_model_state_dict"])
+    else:
+        buffers = _container_buffers(wrapped)
+    return inner, buffers
+
+
+def _core(ckpt):
+    """The architecture's own checkpoint: ``ckpt["core"]`` of a container,
+    or ``ckpt`` itself in the layout from before containers."""
+    return ckpt["core"] if "architecture_name" not in ckpt and "core" in ckpt else ckpt
+
+
+def _legacy_buffers(state_dict):
+    """Scaler and composition buffers of a PET checkpoint up to v16, where
+    they are entries of the PET state dict.
+
+    Returns ``{"scales": {target: [buffer, ...]}, "composition": {target:
+    buffer}}``; each buffer is a serialized TensorMap, and the scale of a
+    target is the product of its buffers.
+
+    metatrain ckpt v13 split the single ``<target>_scaler_buffer`` into
+    per-target × per-property factors. Upgraded checkpoints carry all three
+    buffers, fresh v13+ ones only the pair — prefer the pair, fall back to
+    the old single buffer."""
+    scales, composition = {}, {}
+    for key, value in state_dict.items():
+        if match := re.fullmatch(r"additive_models\.0\.(.+)_composition_buffer", key):
+            composition[match.group(1)] = value
+        elif match := re.fullmatch(r"scaler\.(.+)_per_target_scaler_buffer", key):
+            target = match.group(1)
+            scales[target] = [
+                value,
+                state_dict[f"scaler.{target}_per_property_scaler_buffer"],
+            ]
+    for key, value in state_dict.items():
+        match = re.fullmatch(r"scaler\.(.+)_scaler_buffer", key)
+        if match and not match.group(1).endswith(("_per_target", "_per_property")):
+            scales.setdefault(match.group(1), [value])
+    return {"scales": scales, "composition": composition}
+
+
+def _container_buffers(container):
+    """Scaler and composition buffers of a PET container (v17+), laid out as
+    by `_legacy_buffers`. They sit in the ``_extra_state`` of the scaler's and
+    the composition model's own checkpoints, as ``(type name, buffer, _)``."""
+    scaler = container["scaler"]["best_model_state_dict"]["model._extra_state"]
+    scales = {target: [entry[1]] for target, entry in scaler["scales"].items()}
+    additive = [
+        model
+        for model in container["additive_models"]
+        if model["architecture_name"] == "composition"
+    ]
+    if len(additive) != 1 or len(container["additive_models"]) != 1:
+        names = [model["architecture_name"] for model in container["additive_models"]]
+        raise ValueError(
+            f"pet-jax expects a composition model as the only additive model; "
+            f"checkpoint has {names}."
+        )
+    weights = additive[0]["best_model_state_dict"]["model._extra_state"]["weights"]
+    composition = {target: entry[1] for target, entry in weights.items()}
+    return {"scales": scales, "composition": composition}
 
 
 def _check_single_readout(state_dict):
@@ -251,7 +336,7 @@ def _check_single_readout(state_dict):
         )
 
 
-def _extract_metadata(pet_ckpt):
+def _extract_metadata(pet_ckpt, buffers, variant=None):
     """Hypers, species mapping, scaler, composition shifts — all direct lookups."""
     model_data = pet_ckpt["model_data"]
     hypers = model_data["model_hypers"]
@@ -263,6 +348,10 @@ def _extract_metadata(pet_ckpt):
                 f"pet-jax requires {k}={expected!r}; checkpoint has {got!r}. "
                 f"pet-jax implements only the PET-MAD-shaped variant of PET."
             )
+    for k, expected in REQUIRED_READOUT_HYPERS.items():
+        got = hypers.get(k, expected)
+        if got != expected:
+            raise ValueError(f"pet-jax requires {k}={expected!r}; checkpoint has {got!r}.")
     if hypers.get("long_range", {}).get("enable", False):
         raise ValueError(
             "pet-jax does not implement long-range corrections; checkpoint has "
@@ -282,7 +371,9 @@ def _extract_metadata(pet_ckpt):
     # Hyper fallbacks mirror metatrain's own upgrade rules for checkpoints
     # predating each hyper: attention_temperature (v10→v11), the
     # adaptive-selection taper width split off cutoff_width (v13→v14), and
-    # charge/spin conditioning, off by default (v14→v15).
+    # charge/spin conditioning, off by default (v14→v15), the smooth attention
+    # cutoff, off by default (v18→v19). variable_num_neighbors_adaptive (v21)
+    # only acts in training.
     config["attention_temperature"] = hypers.get("attention_temperature", 1.0)
     config["cutoff_width_adaptive"] = hypers.get(
         "cutoff_width_adaptive", hypers["cutoff_width"]
@@ -290,26 +381,26 @@ def _extract_metadata(pet_ckpt):
     config["system_conditioning"] = bool(hypers.get("system_conditioning", False))
     config["max_charge"] = int(hypers.get("max_charge", 10))
     config["max_spin_multiplicity"] = int(hypers.get("max_spin_multiplicity", 10))
+    config["smooth_attention_cutoff"] = bool(hypers.get("smooth_attention_cutoff", False))
 
     atomic_types = list(model_data["dataset_info"].atomic_types)
     config["max_atomic_number"] = max(int(z) for z in atomic_types)
 
-    state_dict = pet_ckpt["best_model_state_dict"]
+    def named(*targets):
+        return [t if variant is None else f"{t}/{variant}" for t in targets]
 
-    energy_values = _scaler_values(state_dict, "energy")
+    energy_values = _scaler_values(buffers, *named("energy"))
     if energy_values is None:
         raise ValueError("checkpoint carries no energy scaler buffer.")
     energy_scale = float(energy_values.item())
 
     # Non-conservative scales (direct-capable checkpoints only): force is one
     # std per trained species, stress a scalar.
-    force_scale = _scaler_values(state_dict, *FORCE_TARGETS)
-    stress_values = _scaler_values(state_dict, "non_conservative_stress")
+    force_scale = _scaler_values(buffers, *named(*FORCE_TARGETS))
+    stress_values = _scaler_values(buffers, *named("non_conservative_stress"))
     stress_scale = float(stress_values.item()) if stress_values is not None else None
 
-    comp = parse_metatensor_buffer(
-        state_dict["additive_models.0.energy_composition_buffer"]
-    )
+    comp = parse_metatensor_buffer(buffers["composition"][named("energy")[0]])
     comp_samples = comp["blocks/0/samples.npy"]
     comp_values = comp["blocks/0/values.npy"].flatten()
     shifts = {int(s[0]): float(v) for s, v in zip(comp_samples, comp_values)}
@@ -324,32 +415,18 @@ def _extract_metadata(pet_ckpt):
     }
 
 
-def _scaler_values(state_dict, *targets):
+def _scaler_values(buffers, *targets):
     """Scale values as a flat array for the first of ``targets`` present in the
     checkpoint, or None if none of them is.
 
     Several names per target exist only because metatrain renamed the
-    direct-force target between PET-MAD v1.5 and v1.6; see ``_HEAD_SCOPES``.
-
-    metatrain ckpt v13 split the single ``<target>_scaler_buffer`` into
-    per-target × per-property factors whose product is the effective scale.
-    Upgraded checkpoints carry all three buffers, fresh v13+ ones only the
-    pair — prefer the pair, fall back to the old single buffer."""
+    direct-force target between PET-MAD v1.5 and v1.6; see ``_HEAD_SCOPES``."""
     for target in targets:
-        per_target_key = f"scaler.{target}_per_target_scaler_buffer"
-        if per_target_key in state_dict:
-            per_target = parse_metatensor_buffer(state_dict[per_target_key])
-            per_property = parse_metatensor_buffer(
-                state_dict[f"scaler.{target}_per_property_scaler_buffer"]
-            )
-            return (
-                per_target["blocks/0/values.npy"].flatten()
-                * per_property["blocks/0/values.npy"].flatten()
-            )
-        old_key = f"scaler.{target}_scaler_buffer"
-        if old_key in state_dict:
-            buf = parse_metatensor_buffer(state_dict[old_key])
-            return buf["blocks/0/values.npy"].flatten()
+        if target in buffers["scales"]:
+            values = 1.0
+            for buf in buffers["scales"][target]:
+                values = values * parse_metatensor_buffer(buf)["blocks/0/values.npy"]
+            return values.flatten()
     return None
 
 
@@ -367,6 +444,7 @@ def parse_metatensor_buffer(buf_tensor):
 
 
 _SKIP_PREFIXES = (
+    "_mts_helper",
     "species_to_species_index",
     "scaler.",
     "additive_models.",
@@ -376,6 +454,32 @@ _SKIP_PREFIXES = (
 # Readout-head params nest under energy_head/, the rest under backbone/
 # (UPET = Backbone + Energy).
 _HEAD_PREFIXES = ("node_heads_", "node_last_", "edge_heads_", "edge_last_")
+
+
+_READOUT_PREFIXES = ("node_heads.", "edge_heads.", "node_last_layers.", "edge_last_layers.")
+
+
+def _select_variant(state_dict, variant):
+    """Keep the readout heads of one target variant, under the plain target
+    names: with ``variant="pbe"``, ``node_heads.energy/pbe.…`` becomes
+    ``node_heads.energy.…`` and ``node_heads.energy.…`` is dropped."""
+    out = {}
+    found = set()
+    for key, value in state_dict.items():
+        if not key.startswith(_READOUT_PREFIXES):
+            out[key] = value
+            continue
+        target = key.split(".")[1]
+        base, _, key_variant = target.partition("/")
+        found.add(key_variant or None)
+        if (key_variant or None) == variant:
+            out[key.replace(target, base)] = value
+    if variant not in found:
+        raise ValueError(
+            f"checkpoint has no target variant {variant!r}; it has "
+            f"{sorted(found, key=str)}."
+        )
+    return out
 
 
 def _convert_state_dict(state_dict):
