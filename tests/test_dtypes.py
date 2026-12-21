@@ -58,3 +58,24 @@ def test_float32_with_x64(mini_xyz, enable_x64, method):
     results = predict_fn(params, structure)
     for key in ("energy", "forces", "stress"):
         assert results[key].dtype == jnp.float32
+
+
+def test_initialized_model_float32_with_x64(mini_xyz, enable_x64):
+    atoms = read(str(mini_xyz), index="0")
+    model = UPET(**CONFIG, direct_forces=True, direct_stress=True)
+
+    structure = cast_floats(to_structure(atoms, CONFIG["cutoff"]), jnp.float32)
+    structure["k_sel_sizer"] = jnp.zeros(16, dtype=bool)
+    truncated, _ = truncate(
+        structure, CONFIG["num_neighbors_adaptive"], CONFIG["cutoff"], 0.5
+    )
+
+    params = model.init(jax.random.key(0), **truncated)
+    outputs = model.apply(params, **truncated)
+
+    assert {key: value.dtype for key, value in outputs.items()} == {
+        "energy": jnp.float32,
+        "forces": jnp.float32,
+        "stress": jnp.float32,
+    }
+    assert all(leaf.dtype == jnp.float32 for leaf in jax.tree.leaves(params))
