@@ -92,7 +92,7 @@ class UPET(nn.Module):
             node, edge, cutoffs, pair_mask, atom_mask
         )
 
-        energy_scale = self.param("energy_scale", nn.initializers.ones, (1,))
+        energy_scale = self.param("energy_scale", nn.initializers.ones, (1,), jnp.float32)
         energy = predictions * atom_mask * energy_scale
 
         if not (self.direct_forces or self.direct_stress):
@@ -106,7 +106,10 @@ class UPET(nn.Module):
                 node, edge, cutoffs, pair_mask, atom_mask
             )
             force_scale = self.param(
-                "force_scale", nn.initializers.ones, (self.max_atomic_number + 1,)
+                "force_scale",
+                nn.initializers.ones,
+                (self.max_atomic_number + 1,),
+                jnp.float32,
             )
             out["forces"] = (
                 forces * force_scale[atomic_numbers][:, None] * atom_mask[:, None]
@@ -115,7 +118,9 @@ class UPET(nn.Module):
             stress = DirectStress(d_head=self.d_head, name="stress_head")(
                 node, edge, cutoffs, pair_mask, atom_mask
             )
-            stress_scale = self.param("stress_scale", nn.initializers.ones, (1,))
+            stress_scale = self.param(
+                "stress_scale", nn.initializers.ones, (1,), jnp.float32
+            )
             out["stress"] = stress * stress_scale * atom_mask[:, None, None]
         return out
 

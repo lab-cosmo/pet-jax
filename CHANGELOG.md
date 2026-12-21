@@ -6,6 +6,10 @@ Every PR that changes something a user can see adds a line under **Unreleased**,
 
 ## Unreleased
 
+### Fixed
+
+- Freshly initialized UPET models keep energy, force and stress scales in float32 when JAX's 64-bit mode is enabled.
+
 ## [0.1.2] - 2026-12-08
 
 ### Added
