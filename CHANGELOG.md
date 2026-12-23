@@ -6,13 +6,19 @@ Every PR that changes something a user can see adds a line under **Unreleased**,
 
 ## Unreleased
 
+## [0.1.3] - 2026-12-23
+
 ### Added
 
-- PET-MAD v2 is supported, and `petjax-convert pet-mad-xs` / `pet-mad-s` / `pet-mad-m` (new) fetch it.
+- PET-MAD v2 is supported. `petjax-convert pet-mad-m` is a new shortcut.
 - A `num_neighbors_adaptive` outside the range a model was trained with gives a warning, for models converted from now on that have such a range.
 - `petjax-convert` reads `metatrain` PET checkpoints up to v22, including the container layout that v17 introduced.
 - `UPET` and `Backbone` take `smooth_attention_cutoff`, `metatrain`'s option of the same name. Conversion sets it from the checkpoint.
 - `petjax-convert --variant` (and `convert_checkpoint(..., variant=)`) picks which target variant of a checkpoint to convert, such as `nsp` for PET-MAD v2's energies relative to non-spin-polarized atoms.
+
+### Changed
+
+- The `pet-mad-xs` and `pet-mad-s` shortcuts of `petjax-convert` fetch PET-MAD v2.0.0 instead of v1.6.0. Pass `--version 1.6.0` for the previous model.
 
 ## [0.1.2] - 2026-12-08
 
