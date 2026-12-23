@@ -479,13 +479,10 @@ class TransformerLayer(nn.Module):
 class Attention(nn.Module):
     """Multi-head scaled dot-product attention with cutoff weighting.
 
-    A neighbor's cutoff factor ``f`` in [0, 1] removes it from the attention
-    as it leaves the cutoff. By default the softmax weights are proportional
-    to ``f exp(score)`` for every query. With ``smooth_cutoff`` (metatrain's
+    By default the softmax weights are proportional to ``f exp(score)``,
+    with ``f`` the key's cutoff factor. With ``smooth_cutoff`` (metatrain's
     ``smooth_attention_cutoff``), a token attends to itself at full weight
-    whatever its own ``f``, and the central token weighs its neighbors with
-    `smooth_cutoff_weights`. A model has to be trained with the rule it runs
-    with; the parameters are the same.
+    and the central token weighs its neighbors with `smooth_cutoff_weights`.
     """
 
     num_heads: int
@@ -510,11 +507,9 @@ class Attention(nn.Module):
         attn_mask = mask.reshape(N, 1, 1, T)
 
         if self.smooth_cutoff:
-            # [N, 1, query, key]; padded tokens keep their zero factor
+            # [N, 1, query, key]
             is_self = jnp.eye(T, dtype=bool) & (mask[:, :, None] > 0)
             factors = jnp.where(is_self, 1.0, cutoffs[:, None, :])[:, None]
-            # Only the central token's row needs the smooth weights: it is
-            # the one whose attention a single neighbor can take over.
             scores = jnp.einsum("nhd,nkhd->nhk", q[:, 0], k)[:, :, None]
             scores = scores / jnp.sqrt(d).astype(scores.dtype)
             weights = smooth_cutoff_weights(scores, factors[:, :, :1])
@@ -539,46 +534,30 @@ def _softmax_attention(q, k, v, factors, attn_mask):
 def smooth_cutoff_weights(scores, factors, established_power=8.0, score_cap=5.0):
     """Attention weights that grow in proportion to the keys' cutoff factors.
 
-    metatrain's ``smooth_cutoff_attention``. Before normalisation over the
-    keys, a key weighs
+    A port of metatrain's ``smooth_cutoff_attention``. Before normalisation
+    over the keys, a key weighs
 
         f exp(score) / (1 + (1 - f) exp(score) / established)
 
     where ``established`` is the summed ``f**established_power exp(score)``
-    of the other keys, i.e. of those well inside the cutoff. With a single
-    key in the cutoff tail, that key receives exactly ``f`` times the
-    attention it would receive at ``f = 1``, however strongly the query
-    prefers it; a softmax over ``f exp(score)`` hands it most of the
-    attention as soon as it enters. Keys at ``f = 1`` keep their softmax
-    weight. With several keys in the tail this is only approximate, so the
-    scores are soft-capped to ``score_cap * tanh(score / score_cap)``, which
-    bounds how much one key can be preferred over another.
+    of the other keys, and the scores are soft-capped at ``score_cap``. A
+    single key in the cutoff tail then receives ``f`` times the attention it
+    would at ``f = 1``, instead of most of it as soon as it enters.
 
     ``scores`` is ``[..., queries, keys]`` and ``factors`` broadcasts to it;
     keys with a zero factor are excluded.
     """
-    # Stands in for log(0): finite, so that rows without any key (padded
-    # atoms) and the gradients stay free of inf - inf.
-    log_zero = -1e30
+    log_zero = -1e30  # finite, so that rows without keys stay free of NaN
     scores = score_cap * jnp.tanh(scores / score_cap)
     excluded = factors <= 0.0
     inside = factors >= 1.0
 
-    # log(f) keeps its gradient only above a threshold, where 1/f is finite
-    threshold = 1e-15
-    log_f = jnp.where(
-        factors > threshold,
-        jnp.log(jnp.clip(factors, threshold, None)),
-        jnp.where(excluded, log_zero, jnp.log(jnp.where(excluded, 1.0, factors))),
-    )
-    log_f = jnp.where(factors > threshold, log_f, jax.lax.stop_gradient(log_f))
-    # zero for the keys inside, whose bias is zero anyway
+    log_f = jnp.where(excluded, log_zero, jnp.log(jnp.where(excluded, 1.0, factors)))
+    # no gradient where 1/f overflows
+    log_f = jnp.where(factors > 1e-15, log_f, jax.lax.stop_gradient(log_f))
     log_1mf = jnp.log1p(-jnp.where(inside, 0.0, factors))
 
-    # log of the summed counted weight of the keys other than each one.
-    # Subtracting each term from the total would cancel for the largest one,
-    # which instead gets the sum of the rest; every other key gets the
-    # largest plus the rest minus itself.
+    # log-sum over the other keys, without subtracting from the total
     counted = jnp.where(excluded, log_zero, scores + established_power * log_f)
     index = jax.lax.stop_gradient(jnp.argmax(counted, axis=-1, keepdims=True))
     is_largest = jnp.arange(counted.shape[-1]) == index

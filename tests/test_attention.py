@@ -1,10 +1,4 @@
-"""The smooth attention cutoff (`Attention.smooth_cutoff`).
-
-Whole-model parity is `test_predictions.py`'s job; here the weight function is
-pinned, with its gradients, to `metatrain`'s `smooth_cutoff_attention` on
-stored random inputs that include padded keys, an atom without neighbors and a
-key in the cutoff tail that the scores prefer over all others.
-"""
+"""The smooth attention cutoff (`Attention.smooth_cutoff`)."""
 
 import numpy as np
 import jax
@@ -24,6 +18,7 @@ def x64():
 
 
 def test_smooth_cutoff_weights_match_metatrain(assets_dir, x64):
+    """Inputs include padded keys, an atom without neighbors and a dominant tail key."""
     data = np.load(assets_dir / "predictions" / "smooth_cutoff_weights.npz")
     logits, factors = jnp.asarray(data["logits"]), jnp.asarray(data["factors"])
 
