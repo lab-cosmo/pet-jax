@@ -14,7 +14,7 @@ catches up.
 
 A checkpoint can carry several variants of its targets, each with its own
 readout heads, scales and composition shifts, named ``<target>/<variant>``
-(``energy/pbe`` next to ``energy``). One conversion takes one variant.
+(PET-MAD v2 has ``energy/nsp`` next to ``energy``). One conversion takes one variant.
 
 Not every upstream change is versioned: PET-MAD v1.6 renamed the direct-force
 readout target from ``non_conservative_forces`` to ``non_conservative_force``
@@ -32,6 +32,7 @@ import jax.numpy as jnp
 
 import io
 import re
+import warnings
 import zipfile
 from pathlib import Path
 
@@ -86,8 +87,8 @@ CONFIG_KEYS = (
 def convert_checkpoint(ckpt_path, output_dir, variant=None):
     """Convert a metatrain ``.ckpt`` to pet-jax's ``model.msgpack`` + ``metadata.yaml``.
 
-    ``variant`` picks the target variant to convert, e.g. ``"pbe"`` for the
-    ``energy/pbe`` heads; ``None`` takes the plain targets.
+    ``variant`` picks the target variant to convert, e.g. ``"nsp"`` for the
+    ``energy/nsp`` heads of PET-MAD v2; ``None`` takes the plain targets.
     """
     import metatomic.torch  # noqa: F401  (registers ModelMetadata ScriptObject)
     import torch
@@ -139,6 +140,8 @@ def convert_checkpoint(ckpt_path, output_dir, variant=None):
         "config": meta["config"],
         "shifts": meta["shifts"],
     }
+    if meta["num_neighbors_adaptive_range"] is not None:
+        metadata["num_neighbors_adaptive_range"] = meta["num_neighbors_adaptive_range"]
     write_yaml(output_dir / "metadata.yaml", metadata)
 
     print(f"Saved to {output_dir}/")
@@ -171,6 +174,28 @@ def load_checkpoint(checkpoint_dir):
     config.setdefault("max_spin_multiplicity", 10)
     config.setdefault("smooth_attention_cutoff", False)  # ckpt v18→v19 rule
     return params, metadata
+
+
+def resolve_num_neighbors_adaptive(metadata, requested=None):
+    """The adaptive-cutoff target to run with: the checkpoint's own, or
+    ``requested`` in its place.
+
+    Warns if the model was trained with a range of targets (metatrain's
+    ``variable_num_neighbors_adaptive``) and ``requested`` is outside of it.
+    """
+    default = metadata["config"]["num_neighbors_adaptive"]
+    if requested is None:
+        return default
+    trained_range = metadata.get("num_neighbors_adaptive_range")
+    if trained_range is not None:
+        low, high = trained_range
+        if not low <= requested <= high:
+            warnings.warn(
+                f"num_neighbors_adaptive={requested} is outside [{low}, {high}], "
+                f"the range this model was trained with (default {default}).",
+                stacklevel=3,
+            )
+    return requested
 
 
 # -- ckpt unwrap + metadata extraction --
@@ -373,8 +398,7 @@ def _extract_metadata(pet_ckpt, buffers, variant=None):
     # predating each hyper: attention_temperature (v10→v11), the
     # adaptive-selection taper width split off cutoff_width (v13→v14), and
     # charge/spin conditioning, off by default (v14→v15), the smooth attention
-    # cutoff, off by default (v18→v19). variable_num_neighbors_adaptive (v21)
-    # only acts in training.
+    # cutoff, off by default (v18→v19).
     config["attention_temperature"] = hypers.get("attention_temperature", 1.0)
     config["cutoff_width_adaptive"] = hypers.get(
         "cutoff_width_adaptive", hypers["cutoff_width"]
@@ -383,6 +407,12 @@ def _extract_metadata(pet_ckpt, buffers, variant=None):
     config["max_charge"] = int(hypers.get("max_charge", 10))
     config["max_spin_multiplicity"] = int(hypers.get("max_spin_multiplicity", 10))
     config["smooth_attention_cutoff"] = bool(hypers.get("smooth_attention_cutoff", False))
+
+    # The [low, high] range of adaptive-cutoff targets sampled in training
+    # (v21); None for a model trained with a single one.
+    trained_range = hypers.get("variable_num_neighbors_adaptive")
+    if trained_range is not None:
+        trained_range = [int(n) for n in trained_range]
 
     atomic_types = list(model_data["dataset_info"].atomic_types)
     config["max_atomic_number"] = max(int(z) for z in atomic_types)
@@ -408,6 +438,7 @@ def _extract_metadata(pet_ckpt, buffers, variant=None):
 
     return {
         "config": config,
+        "num_neighbors_adaptive_range": trained_range,
         "atomic_types": atomic_types,
         "energy_scale": energy_scale,
         "force_scale": force_scale,

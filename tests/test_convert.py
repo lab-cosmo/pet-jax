@@ -20,6 +20,7 @@ from petjax.convert import (
     _scatter_species_embeddings,
     _scope_key,
     _select_variant,
+    resolve_num_neighbors_adaptive,
 )
 
 
@@ -148,3 +149,15 @@ def test_variant_selection(variant, label):
 def test_missing_variant_rejected():
     with pytest.raises(ValueError, match="no target variant 'r2scan'"):
         _select_variant(VARIANT_STATE_DICT, "r2scan")
+
+
+def test_num_neighbors_adaptive_outside_trained_range_warns(recwarn):
+    metadata = {"config": {"num_neighbors_adaptive": 16}}
+    assert resolve_num_neighbors_adaptive(metadata) == 16
+    assert resolve_num_neighbors_adaptive(metadata, 40) == 40
+
+    metadata["num_neighbors_adaptive_range"] = [8, 32]
+    assert resolve_num_neighbors_adaptive(metadata, 32) == 32
+    assert len(recwarn) == 0
+    with pytest.warns(UserWarning, match=r"outside \[8, 32\]"):
+        assert resolve_num_neighbors_adaptive(metadata, 40) == 40

@@ -3,7 +3,7 @@
 Convert a metatrain PET ``.ckpt`` into pet-jax's ``model.msgpack`` +
 ``metadata.yaml`` layout. The source can be:
 
-    * a known PET-MAD shortcut (``pet-mad-xs``, ``pet-mad-s``) — fetched from
+    * a PET-MAD shortcut (``pet-mad-xs``, ``pet-mad-s``, ``pet-mad-m``) — fetched from
       Hugging Face;
     * a full published model name from ``lab-cosmo/upet`` (e.g.
       ``pet-omat-xs-v1.0.0``) — fetched from Hugging Face;
@@ -32,8 +32,8 @@ from pathlib import Path
 
 HF_BASE = "https://huggingface.co/lab-cosmo/upet/resolve/main/models"
 
-DEFAULT_PET_MAD_VERSION = "1.6.0"
-PET_MAD_VARIANTS = ("pet-mad-xs", "pet-mad-s")
+DEFAULT_PET_MAD_VERSION = "2.0.0"
+PET_MAD_VARIANTS = ("pet-mad-xs", "pet-mad-s", "pet-mad-m")
 
 # Full published model name, e.g. "pet-omat-xs-v1.0.0" — anything in the
 # `models/` folder of lab-cosmo/upet.
@@ -87,7 +87,7 @@ def convert_main(argv=None):
         prog="petjax-convert",
         description=(
             "Convert a metatrain PET .ckpt into pet-jax's Flax msgpack layout. "
-            "SOURCE may be a PET-MAD shortcut (pet-mad-xs, pet-mad-s), a full "
+            "SOURCE may be a PET-MAD shortcut (pet-mad-xs, pet-mad-s, pet-mad-m), a full "
             "published model name (e.g. pet-omat-xs-v1.0.0), an http(s) URL to "
             "a .ckpt, or a local path."
         ),
@@ -95,7 +95,7 @@ def convert_main(argv=None):
     parser.add_argument(
         "source",
         help=(
-            "pet-mad-xs / pet-mad-s, a full lab-cosmo/upet model name "
+            "pet-mad-xs / pet-mad-s / pet-mad-m, a full lab-cosmo/upet model name "
             "(pet-omat-xs-v1.0.0, ...), an http(s) URL, or a local .ckpt path"
         ),
     )
@@ -116,7 +116,7 @@ def convert_main(argv=None):
         default=DEFAULT_PET_MAD_VERSION,
         help=(
             f"PET-MAD release version to fetch (default: {DEFAULT_PET_MAD_VERSION}). "
-            "Only applies to the pet-mad-xs / pet-mad-s shortcuts; ignored for URL "
+            "Only applies to the pet-mad-* shortcuts; ignored for URL "
             "or local-path sources. The checkpoint format itself is validated "
             "downstream in petjax.convert and will fail loudly on incompatible "
             "releases."
@@ -127,7 +127,7 @@ def convert_main(argv=None):
         default=None,
         help=(
             "target variant to convert, for checkpoints with several sets of "
-            "readout heads (e.g. pbe for energy/pbe). Default: "
+            "readout heads (e.g. nsp for PET-MAD v2's energy/nsp). Default: "
             "the plain targets."
         ),
     )
