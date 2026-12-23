@@ -123,6 +123,15 @@ def convert_main(argv=None):
         ),
     )
     parser.add_argument(
+        "--variant",
+        default=None,
+        help=(
+            "target variant to convert, for checkpoints with several sets of "
+            "readout heads (e.g. pbe for energy/pbe). Default: "
+            "the plain targets."
+        ),
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="convert even if the output already exists (after a converter change)",
@@ -149,6 +158,8 @@ def convert_main(argv=None):
             print(f"error: download failed: {e}", file=sys.stderr)
             return 1
 
+    if args.variant is not None:
+        default_out_name = f"{default_out_name}-{args.variant}"
     out_dir = args.out or Path(f"checkpoints/{default_out_name}")
 
     if (out_dir / "model.msgpack").exists() and not args.force:
@@ -157,7 +168,7 @@ def convert_main(argv=None):
 
     from .convert import convert_checkpoint
 
-    convert_checkpoint(ckpt, out_dir)
+    convert_checkpoint(ckpt, out_dir, variant=args.variant)
     print(f"[done] pet-jax checkpoint at {out_dir}")
     return 0
 

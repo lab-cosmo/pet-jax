@@ -8,7 +8,9 @@ Every PR that changes something a user can see adds a line under **Unreleased**,
 
 ### Added
 
-- `UPET` and `Backbone` take `smooth_attention_cutoff`, `metatrain`'s option of the same name.
+- `petjax-convert` reads `metatrain` PET checkpoints up to v22, including the container layout that v17 introduced.
+- `UPET` and `Backbone` take `smooth_attention_cutoff`, `metatrain`'s option of the same name. Conversion sets it from the checkpoint.
+- `petjax-convert --variant` (and `convert_checkpoint(..., variant=)`) picks which target variant of a checkpoint to convert, such as `pbe` for `energy/pbe`.
 
 ## [0.1.2] - 2026-12-08
 
