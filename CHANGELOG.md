@@ -6,6 +6,10 @@ Every PR that changes something a user can see adds a line under **Unreleased**,
 
 ## Unreleased
 
+### Added
+
+- `UPET` and `Backbone` take `smooth_attention_cutoff`, `metatrain`'s option of the same name.
+
 ## [0.1.2] - 2026-12-08
 
 ### Added

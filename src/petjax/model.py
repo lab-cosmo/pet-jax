@@ -39,6 +39,7 @@ class UPET(nn.Module):
     adaptive_cutoff_method: str = "grid"
     num_neighbors_adaptive: int = 8
     attention_temperature: float = 1.0
+    smooth_attention_cutoff: bool = False
     max_atomic_number: int = 118
     system_conditioning: bool = False
     max_charge: int = 10
@@ -71,6 +72,7 @@ class UPET(nn.Module):
             cutoff_width=self.cutoff_width,
             max_atomic_number=self.max_atomic_number,
             attention_temperature=self.attention_temperature,
+            smooth_attention_cutoff=self.smooth_attention_cutoff,
             system_conditioning=self.system_conditioning,
             max_charge=self.max_charge,
             max_spin_multiplicity=self.max_spin_multiplicity,
@@ -163,6 +165,7 @@ class Backbone(nn.Module):
     cutoff_width: float = 0.5
     max_atomic_number: int = 118
     attention_temperature: float = 1.0
+    smooth_attention_cutoff: bool = False
     system_conditioning: bool = False
     max_charge: int = 10
     max_spin_multiplicity: int = 10
@@ -282,6 +285,7 @@ class Backbone(nn.Module):
                     d_ff=self.d_feedforward,
                     num_heads=self.num_heads,
                     temperature=self.attention_temperature,
+                    smooth_cutoff=self.smooth_attention_cutoff,
                     name=f"gnn_layers_{layer_idx}_trans_layers_{attn_idx}",
                 )(node, edge, cutoffs_tokens, mask)
 
@@ -429,6 +433,7 @@ class TransformerLayer(nn.Module):
     d_ff: int
     num_heads: int
     temperature: float = 1.0
+    smooth_cutoff: bool = False
 
     @nn.compact
     def __call__(self, node, edge, cutoffs, mask):
@@ -454,7 +459,7 @@ class TransformerLayer(nn.Module):
             return nn.Dense(d_node, name="center_mlp_out")(v * jax.nn.sigmoid(g))
 
         # PreLN transformer
-        attn = Attention(self.num_heads, self.temperature)(
+        attn = Attention(self.num_heads, self.temperature, self.smooth_cutoff)(
             rms_norm(tokens, name="norm_attn"), cutoffs, mask
         )
         out_node, out_edge = attn[:, :1], attn[:, 1:]
@@ -472,10 +477,17 @@ class TransformerLayer(nn.Module):
 
 
 class Attention(nn.Module):
-    """Multi-head scaled dot-product attention with cutoff weighting."""
+    """Multi-head scaled dot-product attention with cutoff weighting.
+
+    By default the softmax weights are proportional to ``f exp(score)``,
+    with ``f`` the key's cutoff factor. With ``smooth_cutoff`` (metatrain's
+    ``smooth_attention_cutoff``), a token attends to itself at full weight
+    and the central token weighs its neighbors with `smooth_cutoff_weights`.
+    """
 
     num_heads: int
     temperature: float = 1.0
+    smooth_cutoff: bool = False
 
     @nn.compact
     def __call__(self, x, cutoffs, mask):
@@ -492,16 +504,75 @@ class Attention(nn.Module):
         k = k.reshape(N, T, H, d)
         v = v.reshape(N, T, H, d)
 
-        # cutoff * exp(qk) = exp(qk + log(cutoff)).
-        bias = jnp.log(jnp.clip(cutoffs, 1e-15, None)).reshape(N, 1, 1, T)
         attn_mask = mask.reshape(N, 1, 1, T)
 
-        # jax.nn hardcodes softmax to fp32 + masks with -0.7 * finfo(fp64).max,
-        # which overflows to -inf in fp32 -> NaN softmax on fully-masked rows
-        out = flax_attention.dot_product_attention(q, k, v, bias=bias, mask=attn_mask)
-        out = out.reshape(N, T, F)
+        if self.smooth_cutoff:
+            # [N, 1, query, key]
+            is_self = jnp.eye(T, dtype=bool) & (mask[:, :, None] > 0)
+            factors = jnp.where(is_self, 1.0, cutoffs[:, None, :])[:, None]
+            scores = jnp.einsum("nhd,nkhd->nhk", q[:, 0], k)[:, :, None]
+            scores = scores / jnp.sqrt(d).astype(scores.dtype)
+            weights = smooth_cutoff_weights(scores, factors[:, :, :1])
+            central = jnp.einsum("nhqk,nkhd->nqhd", weights, v)
+            others = _softmax_attention(q[:, 1:], k, v, factors[:, :, 1:], attn_mask)
+            out = jnp.concatenate([central, others], axis=1)
+        else:
+            factors = cutoffs.reshape(N, 1, 1, T)
+            out = _softmax_attention(q, k, v, factors, attn_mask)
 
-        return nn.Dense(F, name="out")(out)
+        return nn.Dense(F, name="out")(out.reshape(N, T, F))
+
+
+def _softmax_attention(q, k, v, factors, attn_mask):
+    # cutoff * exp(qk) = exp(qk + log(cutoff)).
+    bias = jnp.log(jnp.clip(factors, 1e-15, None))
+    # jax.nn hardcodes softmax to fp32 + masks with -0.7 * finfo(fp64).max,
+    # which overflows to -inf in fp32 -> NaN softmax on fully-masked rows
+    return flax_attention.dot_product_attention(q, k, v, bias=bias, mask=attn_mask)
+
+
+def smooth_cutoff_weights(scores, factors, established_power=8.0, score_cap=5.0):
+    """Attention weights that grow in proportion to the keys' cutoff factors.
+
+    A port of metatrain's ``smooth_cutoff_attention``. Before normalisation
+    over the keys, a key weighs
+
+        f exp(score) / (1 + (1 - f) exp(score) / established)
+
+    where ``established`` is the summed ``f**established_power exp(score)``
+    of the other keys, and the scores are soft-capped at ``score_cap``. A
+    single key in the cutoff tail then receives ``f`` times the attention it
+    would at ``f = 1``, instead of most of it as soon as it enters.
+
+    ``scores`` is ``[..., queries, keys]`` and ``factors`` broadcasts to it;
+    keys with a zero factor are excluded.
+    """
+    log_zero = -1e30  # finite, so that rows without keys stay free of NaN
+    scores = score_cap * jnp.tanh(scores / score_cap)
+    excluded = factors <= 0.0
+    inside = factors >= 1.0
+
+    log_f = jnp.where(excluded, log_zero, jnp.log(jnp.where(excluded, 1.0, factors)))
+    # no gradient where 1/f overflows
+    log_f = jnp.where(factors > 1e-15, log_f, jax.lax.stop_gradient(log_f))
+    log_1mf = jnp.log1p(-jnp.where(inside, 0.0, factors))
+
+    # log-sum over the other keys, without subtracting from the total
+    counted = jnp.where(excluded, log_zero, scores + established_power * log_f)
+    index = jax.lax.stop_gradient(jnp.argmax(counted, axis=-1, keepdims=True))
+    is_largest = jnp.arange(counted.shape[-1]) == index
+    largest = jnp.take_along_axis(counted, index, axis=-1)
+    rest = jnp.where(is_largest, log_zero, counted)
+    log_rest = jax.nn.logsumexp(rest, axis=-1, keepdims=True)
+    log_others = jnp.where(
+        is_largest,
+        log_rest,
+        largest + jnp.log1p(jnp.exp(log_rest - largest) - jnp.exp(rest - largest)),
+    )
+
+    bias = log_f - jax.nn.softplus(log_1mf + scores - log_others)
+    biased = jnp.where(excluded, log_zero, scores + jnp.where(inside, 0.0, bias))
+    return jax.nn.softmax(biased, axis=-1)
 
 
 # -- building blocks --
