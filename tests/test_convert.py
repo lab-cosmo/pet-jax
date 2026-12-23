@@ -26,7 +26,7 @@ from petjax.convert import (
 def scope_of(state_dict_key):
     """Run one state-dict key through the pipeline, return its module scope.
 
-    The value only has to survive `_finalize_key`'s trapbeose, so any 2D array
+    The value only has to survive `_finalize_key`'s transpose, so any 2D array
     stands in for the real tensor.
     """
     renamed, _ = _finalize_key(_rename_key(state_dict_key), np.zeros((2, 3)))
