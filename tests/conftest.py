@@ -92,11 +92,13 @@ def mini_xyz():
 # bumping the checkpoint version, so only a real checkpoint of each spelling
 # pins that the converter handles both; the v1.5 assets keep the unversioned
 # `pet-mad-xs` name that the extended suite's local-only prediction files are
-# also named after. PET-OMol-S is charge/spin conditioned and runs on the
-# mini set with a (charge, multiplicity) pair stamped on every frame.
+# also named after. PET-MAD v2 covers the container checkpoint layout and the
+# smooth attention cutoff. PET-OMol-S is charge/spin conditioned and runs on
+# the mini set with a (charge, multiplicity) pair stamped on every frame.
 MINI_RELEASES = (
     ("pet-mad-xs", "test_mini"),
     ("pet-mad-xs-v1.6", "test_mini"),
+    ("pet-mad-xs-v2.0", "test_mini"),
     ("pet-omol-s", "test_mini_conditioned"),
 )
 
@@ -145,5 +147,7 @@ def pet_omat_xs_checkpoint():
 def pet_mad_s_checkpoint():
     path = ASSETS / "checkpoints" / "pet-mad-s"
     if not (path / "model.msgpack").exists():
-        pytest.skip("pet-mad-s checkpoint missing (run `petjax-convert pet-mad-s`)")
+        pytest.skip(
+            "pet-mad-s checkpoint missing (run `petjax-convert pet-mad-s --version 1.5.0`)"
+        )
     return path

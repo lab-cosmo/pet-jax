@@ -11,6 +11,7 @@ import warnings
 from ase.calculators.calculator import BaseCalculator
 from ase.stress import full_3x3_to_voigt_6_stress
 
+from .convert import resolve_num_neighbors_adaptive
 from .predict import get_predict_fn
 from .select import select_edges
 from .structure import _bucket_or, conditioning_inputs, read_conditioning, to_structure
@@ -62,10 +63,8 @@ class UPETCalculator(BaseCalculator):
         self._extra_neighbors = extra_neighbors
         # Per-atom adaptive-selection target; None keeps the trained value. Fed
         # to both consumers (k_sel sizing and the forward), which must agree.
-        self._num_neighbors_adaptive = (
-            num_neighbors_adaptive
-            if num_neighbors_adaptive is not None
-            else metadata["config"]["num_neighbors_adaptive"]
+        self._num_neighbors_adaptive = resolve_num_neighbors_adaptive(
+            metadata, num_neighbors_adaptive
         )
         self._add_offset = add_offset
         self._debug = debug

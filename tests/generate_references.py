@@ -18,14 +18,13 @@ Two files per checkpoint, one per force/stress mode:
     test_mini_<name>.npz          conservative (energy gradients)
     test_mini_<name>_direct.npz   non-conservative (direct readout heads)
 
-Needs the upstream stack, not the inference one, with a `metatrain` at least
-as new as the commit below (the bisection "solver", not yet in a release). Run
-it from the repo root against the `.ckpt`, not the converted `pet-jax`
+Needs the upstream stack, not the inference one, with `metatrain` 2026.5 or
+newer (the bisection "solver", and PET-MAD v2's checkpoint layout). Run it
+from the repo root against the `.ckpt`, not the converted `pet-jax`
 checkpoint:
 
-    uv run --with 'metatrain @ git+https://github.com/metatensor/metatrain@1fc02b10cd4914e4c99487a45ff802c722ecd20c' \\
-        --with metatomic-torch --with ase \\
-        python tests/generate_references.py <source.ckpt> pet-mad-xs-v1.6
+    uv run --with 'metatrain>=2026.5' --with metatomic-torch --with ase \\
+        python tests/generate_references.py <source.ckpt> pet-mad-xs-v2.0
 """
 
 import numpy as np
@@ -79,35 +78,49 @@ def restore_fp64_scales_and_shifts(model, checkpoint):
     import torch
     from metatensor.torch import load_buffer
 
-    checkpoint = checkpoint.get("wrapped_model_checkpoint", checkpoint)
-    state = checkpoint["best_model_state_dict"] or checkpoint["model_state_dict"]
-
-    def restore(tensor_map, key):
-        stored = load_buffer(state[key])
+    def restore(tensor_map, buffer):
+        stored = load_buffer(buffer)
         with torch.no_grad():
             for labels, block in tensor_map.items():
                 block.values[:] = stored.block(labels).values
 
+    scaler = model.scaler.model
+    if "core" in checkpoint:
+        # Container layout (PET ckpt v17+): scaler and additive models are
+        # checkpoints of their own, with the TensorMaps in `_extra_state`.
+        checkpoint = checkpoint["core"].get("wrapped_model_checkpoint", checkpoint)
+        tables = checkpoint["scaler"]["best_model_state_dict"]["model._extra_state"]
+        for table in ("scales", "per_target_scales", "per_property_scales"):
+            for target, tensor_map in getattr(scaler, table).items():
+                restore(tensor_map, tables[table][target][1])
+        for additive, stored in zip(model.additive_models, checkpoint["additive_models"]):
+            weights = stored["best_model_state_dict"]["model._extra_state"]["weights"]
+            for target, tensor_map in additive.model.weights.items():
+                restore(tensor_map, weights[target][1])
+        return
+
+    checkpoint = checkpoint.get("wrapped_model_checkpoint", checkpoint)
+    state = checkpoint["best_model_state_dict"] or checkpoint["model_state_dict"]
+
     # Checkpoints before the per-target / per-property split (ckpt v13) carry
     # only the combined scale; upstream's upgrade then sets the per-target
     # scale to it and the per-property one to 1, which needs no restoring.
-    scaler = model.scaler.model
     for target in scaler.scales:
         combined = f"scaler.{target}_scaler_buffer"
-        restore(scaler.scales[target], combined)
+        restore(scaler.scales[target], state[combined])
         per_target = f"scaler.{target}_per_target_scaler_buffer"
         restore(
             scaler.per_target_scales[target],
-            per_target if per_target in state else combined,
+            state[per_target if per_target in state else combined],
         )
         per_property = f"scaler.{target}_per_property_scaler_buffer"
         if per_property in state:
-            restore(scaler.per_property_scales[target], per_property)
+            restore(scaler.per_property_scales[target], state[per_property])
     for index, additive in enumerate(model.additive_models):
         for target in additive.model.weights:
             restore(
                 additive.model.weights[target],
-                f"additive_models.{index}.{target}_composition_buffer",
+                state[f"additive_models.{index}.{target}_composition_buffer"],
             )
 
 

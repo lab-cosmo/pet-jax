@@ -3,7 +3,8 @@
 Default (CI) mode compares against `tests/assets/predictions/test_mini_*.npz`
 (`metatrain` run in fp64, see `generate_references.py`) for every release in
 `conftest.MINI_RELEASES` — the PET-MAD v1.5 and v1.6 pet-mad-xs checkpoints,
-whose readout heads are named differently, and the charge/spin conditioned
+whose readout heads are named differently, PET-MAD v2 in the container
+checkpoint layout with the smooth attention cutoff, and the charge/spin conditioned
 PET-OMol-S on a mini set carrying a (charge, multiplicity) pair per frame in
 `atoms.info`, which the calculator reads exactly as `metatrain`'s ASE
 calculator does. Each mini test runs twice: in fp32, bounding fp32 noise,

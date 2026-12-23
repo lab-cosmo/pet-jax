@@ -46,7 +46,7 @@ from kups.potential.common.graph import (
 
 from typing import Any, Literal, NamedTuple, Protocol
 
-from .convert import load_checkpoint
+from .convert import load_checkpoint, resolve_num_neighbors_adaptive
 from .model import UPET
 from .select import truncate_edges
 from .structure import center_order, corresponding_edges
@@ -156,10 +156,8 @@ class UPETMliap:
             params=cast_floats(params, dtype),
             cutoff=Table((SystemId(0),), jnp.array([float(cutoff)]) * u.angstrom),
             shifts=shifts,
-            num_neighbors_adaptive=(
-                config["num_neighbors_adaptive"]
-                if num_neighbors_adaptive is None
-                else num_neighbors_adaptive
+            num_neighbors_adaptive=resolve_num_neighbors_adaptive(
+                metadata, num_neighbors_adaptive
             ),
             conditioning=conditioning,
             no_shadow=no_shadow,
