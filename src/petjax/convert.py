@@ -4,7 +4,7 @@ Reads the Lightning-style ``.ckpt`` directly — no ``mtt export`` / TorchScript
 intermediate. Accepts both layouts published on Hugging Face
 (``lab-cosmo/upet``): bare PET checkpoints (the pet-omat / pet-omad / … lines)
 and LLPR-wrapped ones (the PET-MAD releases; the wrapper state itself is never
-read). Inner PET checkpoint versions 10 through 21 are supported; the
+read). Inner PET checkpoint versions 10 through 22 are supported; the
 between-version differences (new hypers, the v13 scaler split, the v15
 charge/spin conditioning, the v16 ``backend.`` state-dict prefix, the v17
 container layout that moves scaler and composition model out of the PET state
@@ -18,8 +18,9 @@ readout heads, scales and composition shifts, named ``<target>/<variant>``
 
 Not every upstream change is versioned: PET-MAD v1.6 renamed the direct-force
 readout target from ``non_conservative_forces`` to ``non_conservative_force``
-while leaving the checkpoint version alone. Readout weights are therefore
-scoped by head name, not by version, and both spellings are accepted.
+while leaving the checkpoint version alone (only v22 makes the singular the
+rule). Readout weights are therefore scoped by head name, not by version, and
+both spellings are accepted.
 
 Writes:
     {output_dir}/model.msgpack    -- Flax parameter tree
@@ -39,10 +40,10 @@ from marathon.io import write_msgpack, write_yaml
 # -- accepted checkpoint versions --
 
 OUTER_ARCH = "llpr"
-OUTER_VERSIONS = (3, 4, 5, 6, 7)  # all changes are to LLPR state, never read
+OUTER_VERSIONS = (3, 4, 5, 6, 7, 8)  # all changes are to LLPR state, never read
 INNER_ARCH = "pet"
 INNER_MIN_VERSION = 10  # v9 and older imply the Cosine cutoff era — rejected anyway
-INNER_MAX_VERSION = 21
+INNER_MAX_VERSION = 22
 
 # -- architecture knobs pet-jax hard-implements (must match the checkpoint) --
 
