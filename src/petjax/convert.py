@@ -32,6 +32,7 @@ import jax.numpy as jnp
 
 import io
 import re
+import warnings
 import zipfile
 from pathlib import Path
 
@@ -179,9 +180,8 @@ def resolve_num_neighbors_adaptive(metadata, requested=None):
     """The adaptive-cutoff target to run with: the checkpoint's own, or
     ``requested`` in its place.
 
-    A model trained with a range of targets (metatrain's
-    ``variable_num_neighbors_adaptive``) only takes values within it. Without
-    a recorded range any value is taken, at the caller's risk.
+    Warns if the model was trained with a range of targets (metatrain's
+    ``variable_num_neighbors_adaptive``) and ``requested`` is outside of it.
     """
     default = metadata["config"]["num_neighbors_adaptive"]
     if requested is None:
@@ -190,9 +190,10 @@ def resolve_num_neighbors_adaptive(metadata, requested=None):
     if trained_range is not None:
         low, high = trained_range
         if not low <= requested <= high:
-            raise ValueError(
+            warnings.warn(
                 f"num_neighbors_adaptive={requested} is outside [{low}, {high}], "
-                f"the range this model was trained with (default {default})."
+                f"the range this model was trained with (default {default}).",
+                stacklevel=3,
             )
     return requested
 
